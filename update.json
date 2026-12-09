@@ -1,0 +1,9 @@
+{
+  "tag": "v5.1.44",
+  "name": "FlipScore 翻个谱 v5.1.44",
+  "notes": "更新检查与下载支持多源镜像：直连 → jsDelivr → gh-proxy 镜像，某个源 10 秒没有新数据自动切换下一个；下载完成后用 sha256 校验安装包，失败可重试并提示连接加速器。",
+  "apk": "FlipScore-v5.1.44.apk",
+  "size": 50084082,
+  "sha256": "4b6b83cbfe625148d8c5e716ecb38fe7d439d747a429e3c0578b2c1f9925738d",
+  "released_at": "2026-12-10T01:50:00Z"
+}

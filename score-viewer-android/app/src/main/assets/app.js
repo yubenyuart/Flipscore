@@ -74,7 +74,7 @@
 
   var App = {
     /* 发版时改这里；导出诊断日志、关于弹窗都读它 */
-    version: '5.1.43',
+    version: '5.1.44',
     docs: [],
     folders: [],
     view: 'library',
@@ -9666,10 +9666,10 @@
   /* 通知里的「重试」按钮 → 回到应用后直接重新下载 */
   window.__updateRetry = function () {
     var info = updState.lastInfo;
-    if (!info || !info.url) {
+    if (!info || !(info.url || (info.urls && info.urls.length))) {
       try { info = JSON.parse(localStorage.getItem('upd_last') || '{}'); } catch (e) { info = {}; }
     }
-    if (info && info.url) startUpdateDownload(info);
+    if (info && (info.url || (info.urls && info.urls.length))) startUpdateDownload(info);
     else checkUpdateFlow();
   };
   /* 点「进度/失败」通知回到应用时，定位到设置里的「关于」 */
@@ -9693,10 +9693,13 @@
   };
   function startUpdateDownload(info) {
     updState.lastInfo = info;
-    try { localStorage.setItem('upd_last', JSON.stringify({ url: info.url || '', tag: info.tag || '' })); } catch (e) {}
+    var urls = info.urls && info.urls.length ? info.urls : (info.url ? [info.url] : []);
     var name = 'FlipScore-' + String(info.tag || 'latest').replace(/[^0-9A-Za-z._-]/g, '') + '.apk';
+    try {
+      localStorage.setItem('upd_last', JSON.stringify({ urls: urls, tag: info.tag || '', sha256: info.sha256 || '', name: name }));
+    } catch (e) {}
     toast('已开始下载更新，进度见通知栏', 2200);
-    var id = window.ScoreStand.downloadUpdate(info.url, name);
+    var id = window.ScoreStand.downloadUpdate(JSON.stringify(urls), name, info.sha256 || '');
     updWait[id] = {
       res: function (uri) {
         updState.pendingUri = uri || '';

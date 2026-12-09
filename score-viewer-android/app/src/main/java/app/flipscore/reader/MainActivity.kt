@@ -890,12 +890,25 @@ class MainActivity : Activity(), LifecycleOwner {
             updateExec.execute {
                 var ok = true
                 var payload = ""
-                try {
-                    payload = parseLatestRelease(fetchJson(UPDATE_API))
-                } catch (e: Throwable) {
-                    ok = false
-                    payload = e.message ?: "检查更新失败"
-                    android.util.Log.w("Update", "check failed", e)
+                var lastErr = ""
+                for ((idx, mu) in UPDATE_MANIFEST_URLS.withIndex()) {
+                    try {
+                        val json = fetchJson(mu)
+                        payload = if (mu.contains("api.github.com")) parseLatestRelease(json) else parseManifest(json)
+                        break
+                    } catch (e: Throwable) {
+                        lastErr = e.message ?: "检查更新失败"
+                        android.util.Log.w("Update", "manifest source #$idx failed: $mu", e)
+                    }
+                }
+                if (payload.isBlank()) {
+                    /* 清单全挂，最后再试一次 GitHub API */
+                    try {
+                        payload = parseLatestRelease(fetchJson(UPDATE_API))
+                    } catch (e: Throwable) {
+                        ok = false
+                        payload = lastErr.ifBlank { e.message ?: "检查更新失败" }
+                    }
                 }
                 val js = "window.__updateChecked && window.__updateChecked(" +
                     org.json.JSONObject.quote(id) + "," + ok + "," + org.json.JSONObject.quote(payload) + ")"
@@ -905,18 +918,38 @@ class MainActivity : Activity(), LifecycleOwner {
         }
 
         @JavascriptInterface
-        fun downloadUpdate(url: String, fileName: String): String {
+        fun downloadUpdate(urlsJson: String, fileName: String, sha256: String): String {
             val id = java.util.UUID.randomUUID().toString()
             runOnUiThread { requestNotifPermissionOnce() }
             updateExec.execute {
                 try {
                     runOnUiThread { updateDownloading = true; showProgressNotif(0) }
-                    val uri = downloadApk(url, fileName) { pct ->
-                        runOnUiThread { showProgressNotif(pct) }
-                        val js = "window.__updateProgress && window.__updateProgress(" +
-                            org.json.JSONObject.quote(id) + "," + pct + ")"
-                        webView.post { webView.evaluateJavascript(js, null) }
+                    val candidates = ArrayList<String>()
+                    try {
+                        val arr = org.json.JSONArray(urlsJson)
+                        for (i in 0 until arr.length()) arr.optString(i).takeIf { it.isNotBlank() }?.let { candidates.add(it) }
+                    } catch (e: Throwable) {
+                        if (urlsJson.isNotBlank()) candidates.add(urlsJson)
                     }
+                    if (candidates.isEmpty()) throw RuntimeException("没有可用的下载地址")
+                    var uri: android.net.Uri? = null
+                    var lastErr = ""
+                    for ((ci, src) in candidates.withIndex()) {
+                        try {
+                            android.util.Log.i("Update", "download source #" + ci + ": " + src)
+                            uri = downloadApk(src, fileName, sha256) { pct ->
+                                runOnUiThread { showProgressNotif(pct) }
+                                val js = "window.__updateProgress && window.__updateProgress(" +
+                                    org.json.JSONObject.quote(id) + "," + pct + ")"
+                                webView.post { webView.evaluateJavascript(js, null) }
+                            }
+                            break
+                        } catch (e: Throwable) {
+                            lastErr = e.message ?: "下载失败"
+                            android.util.Log.w("Update", "download source #" + ci + " failed", e)
+                        }
+                    }
+                    if (uri == null) throw RuntimeException(lastErr.ifBlank { "下载失败" })
                     pendingUpdateUri = uri.toString()
                     runOnUiThread { showDoneNotif(uri.toString()); webView.postDelayed({ cancelProgressNotif() }, 400) }
                     val js = "window.__updateDone && window.__updateDone(" +
@@ -1291,7 +1324,34 @@ class MainActivity : Activity(), LifecycleOwner {
 
 
     /* ============ 检查更新 / 下载 APK ============ */
-    private val UPDATE_API = "https://api.github.com/repos/Yubenyuart/Flipscore/releases/latest"
+    private val UPDATE_REPO = "Yubenyuart/Flipscore"
+    private val UPDATE_API = "https://api.github.com/repos/$UPDATE_REPO/releases/latest"
+    /* 版本清单 update.json 的候选源：国内直连 → jsDelivr → 几个 gh-proxy 镜像 → 最后兜底 API */
+    private val UPDATE_MANIFEST_URLS = listOf(
+        "https://raw.githubusercontent.com/$UPDATE_REPO/main/update.json",
+        "https://cdn.jsdelivr.net/gh/$UPDATE_REPO@main/update.json",
+        "https://gh-proxy.com/https://raw.githubusercontent.com/$UPDATE_REPO/main/update.json",
+        "https://ghfast.top/https://raw.githubusercontent.com/$UPDATE_REPO/main/update.json",
+        "https://ghproxy.net/https://raw.githubusercontent.com/$UPDATE_REPO/main/update.json"
+    )
+    /* 下载 APK 的候选源：直连 → 镜像 */
+    private fun apkCandidates(tag: String, apk: String): List<String> {
+        val t = tag.trim()
+        if (t.isBlank()) return emptyList()
+        val f = if (apk.isNotBlank()) apk else "FlipScore-$t.apk"
+        val base = "https://github.com/$UPDATE_REPO/releases/download/$t/$f"
+        return listOf(
+            base,
+            "https://gh-proxy.com/$base",
+            "https://ghfast.top/$base",
+            "https://ghproxy.net/$base"
+        )
+    }
+    private val updateFetchClient = okhttp3.OkHttpClient.Builder()
+        .connectTimeout(6, java.util.concurrent.TimeUnit.SECONDS)
+        .readTimeout(8, java.util.concurrent.TimeUnit.SECONDS)
+        .callTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+        .build()
     private val updateExec = java.util.concurrent.Executors.newSingleThreadExecutor()
     @Volatile private var pendingUpdateUri: String? = null
     @Volatile private var updateDownloading = false
@@ -1421,7 +1481,7 @@ class MainActivity : Activity(), LifecycleOwner {
             .header("Accept", "application/vnd.github+json")
             .header("User-Agent", "FlipScore-Android")
             .build()
-        val call = davClient.newCall(req)
+        val call = updateFetchClient.newCall(req)
         updateCall = call
         call.execute().use { resp ->
             if (!resp.isSuccessful) throw RuntimeException("HTTP " + resp.code)
@@ -1443,16 +1503,45 @@ class MainActivity : Activity(), LifecycleOwner {
                 break
             }
         }
+        val urls = org.json.JSONArray()
+        if (apkUrl.isNotBlank()) {
+            urls.put(apkUrl)
+            urls.put("https://gh-proxy.com/" + apkUrl)
+            urls.put("https://ghfast.top/" + apkUrl)
+            urls.put("https://ghproxy.net/" + apkUrl)
+        }
         return org.json.JSONObject()
             .put("tag", o.optString("tag_name", ""))
             .put("name", o.optString("name", ""))
             .put("notes", o.optString("body", ""))
             .put("url", apkUrl)
+            .put("urls", urls)
             .put("size", size)
+            .put("sha256", "")
+            .put("source", "api")
             .toString()
     }
 
-    private fun downloadApk(url: String, fileName: String, progress: (Int) -> Unit): android.net.Uri {
+    /* update.json：{tag,name,notes,apk,size,sha256} → 生成带候选下载地址的 JSON */
+    private fun parseManifest(json: String): String {
+        val o = org.json.JSONObject(json)
+        val tag = o.optString("tag", "").trim()
+        if (tag.isBlank()) throw RuntimeException("清单缺少 tag")
+        val urls = org.json.JSONArray()
+        apkCandidates(tag, o.optString("apk", "")).forEach { urls.put(it) }
+        return org.json.JSONObject()
+            .put("tag", tag)
+            .put("name", o.optString("name", ""))
+            .put("notes", o.optString("notes", ""))
+            .put("url", if (urls.length() > 0) urls.optString(0) else "")
+            .put("urls", urls)
+            .put("size", o.optLong("size", 0L))
+            .put("sha256", o.optString("sha256", ""))
+            .put("source", "manifest")
+            .toString()
+    }
+
+    private fun downloadApk(url: String, fileName: String, expectedSha: String, progress: (Int) -> Unit): android.net.Uri {
         val req = okhttp3.Request.Builder().url(url)
             .header("User-Agent", "FlipScore-Android")
             .build()
@@ -1473,9 +1562,13 @@ class MainActivity : Activity(), LifecycleOwner {
                 values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
                 val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
                     ?: throw RuntimeException("无法创建下载文件")
+                var gotSha = ""
                 resolver.openOutputStream(uri)?.use { os ->
-                    copyWithProgress(body.byteStream(), os, total, progress)
+                    gotSha = copyWithProgress(body.byteStream(), os, total, progress) { call.cancel() }
                 } ?: throw RuntimeException("无法写入下载文件")
+                checkSha(gotSha, expectedSha, {
+                    try { resolver.delete(uri, null, null) } catch (e: Throwable) {}
+                })
                 values.clear()
                 values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
@@ -1484,7 +1577,9 @@ class MainActivity : Activity(), LifecycleOwner {
                 val dir = java.io.File(cacheDir, "updates")
                 dir.mkdirs()
                 val f = java.io.File(dir, targetName)
-                f.outputStream().use { os -> copyWithProgress(body.byteStream(), os, total, progress) }
+                var gotSha = ""
+                f.outputStream().use { os -> gotSha = copyWithProgress(body.byteStream(), os, total, progress) { call.cancel() } }
+                checkSha(gotSha, expectedSha, { try { f.delete() } catch (e: Throwable) {} })
                 return androidx.core.content.FileProvider.getUriForFile(
                     this@MainActivity, "$packageName.fileprovider", f
                 )
@@ -1492,17 +1587,42 @@ class MainActivity : Activity(), LifecycleOwner {
         }
     }
 
+    private fun checkSha(got: String, expected: String, cleanup: () -> Unit) {
+        if (expected.isBlank()) return
+        if (!got.equals(expected.trim(), ignoreCase = true)) {
+            cleanup()
+            throw RuntimeException("安装包校验失败，已切换下载源")
+        }
+    }
+
     private fun copyWithProgress(
-        input: java.io.InputStream, output: java.io.OutputStream, total: Long, progress: (Int) -> Unit
-    ) {
+        input: java.io.InputStream, output: java.io.OutputStream, total: Long, progress: (Int) -> Unit,
+        abort: () -> Unit
+    ): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
         val buf = ByteArray(64 * 1024)
         var done = 0L
         var lastPct = -1
+        /* 卡死看门狗：10 秒收不到任何新数据就取消当前请求，让上层换下一个镜像 */
+        val lastDataAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+        val alive = java.util.concurrent.atomic.AtomicBoolean(true)
+        val watchdog = Thread {
+            while (alive.get()) {
+                try { Thread.sleep(500) } catch (e: InterruptedException) { return@Thread }
+                if (System.currentTimeMillis() - lastDataAt.get() > 10_000L) {
+                    try { abort() } catch (e: Throwable) {}
+                    return@Thread
+                }
+            }
+        }.apply { isDaemon = true; start() }
+        try {
         while (true) {
             val n = input.read(buf)
             if (n <= 0) break
             output.write(buf, 0, n)
+            md.update(buf, 0, n)
             done += n
+            lastDataAt.set(System.currentTimeMillis())
             if (total > 0) {
                 val pct = (done * 100 / total).toInt()
                 if (pct != lastPct && pct % 2 == 0) {
@@ -1511,8 +1631,13 @@ class MainActivity : Activity(), LifecycleOwner {
                 }
             }
         }
+        } finally {
+            alive.set(false)
+            watchdog.interrupt()
+        }
         output.flush()
         progress(100)
+        return md.digest().joinToString("") { String.format("%02x", it) }
     }
 
     private fun notifyWinkState(state: String) {
