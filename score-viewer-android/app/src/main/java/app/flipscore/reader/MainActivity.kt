@@ -32,6 +32,11 @@ import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -864,21 +869,27 @@ class MainActivity : Activity(), LifecycleOwner {
         @JavascriptInterface
         fun downloadUpdate(url: String, fileName: String): String {
             val id = java.util.UUID.randomUUID().toString()
+            runOnUiThread { requestNotifPermissionOnce() }
             updateExec.execute {
                 try {
+                    runOnUiThread { showProgressNotif(0) }
                     val uri = downloadApk(url, fileName) { pct ->
+                        runOnUiThread { showProgressNotif(pct) }
                         val js = "window.__updateProgress && window.__updateProgress(" +
                             org.json.JSONObject.quote(id) + "," + pct + ")"
                         webView.post { webView.evaluateJavascript(js, null) }
                     }
                     pendingUpdateUri = uri.toString()
+                    runOnUiThread { showDoneNotif(uri.toString()) }
                     val js = "window.__updateDone && window.__updateDone(" +
                         org.json.JSONObject.quote(id) + ",true," + org.json.JSONObject.quote(uri.toString()) + ")"
                     webView.post { webView.evaluateJavascript(js, null) }
                 } catch (e: Throwable) {
                     android.util.Log.w("Update", "download failed", e)
+                    val msg = e.message ?: "下载失败"
+                    runOnUiThread { showFailNotif(msg) }
                     val js = "window.__updateDone && window.__updateDone(" +
-                        org.json.JSONObject.quote(id) + ",false," + org.json.JSONObject.quote(e.message ?: "下载失败") + ")"
+                        org.json.JSONObject.quote(id) + ",false," + org.json.JSONObject.quote(msg) + ")"
                     webView.post { webView.evaluateJavascript(js, null) }
                 }
             }
@@ -1220,6 +1231,110 @@ class MainActivity : Activity(), LifecycleOwner {
     private val updateExec = java.util.concurrent.Executors.newSingleThreadExecutor()
     @Volatile private var pendingUpdateUri: String? = null
     private var updateCall: okhttp3.Call? = null
+
+    /* ---------- 更新下载通知（Android 通知规范） ---------- */
+    private val NOTIF_CH_PROGRESS = "flipscore_update_progress"
+    private val NOTIF_CH_RESULT = "flipscore_update_result"
+    private val NOTIF_ID_PROGRESS = 5201
+    private val NOTIF_ID_DONE = 5202
+    private val NOTIF_ID_FAIL = 5203
+
+    private fun ensureUpdateChannels() {
+        if (android.os.Build.VERSION.SDK_INT < 26) return
+        val mgr = getSystemService(NotificationManager::class.java) ?: return
+        if (mgr.getNotificationChannel(NOTIF_CH_PROGRESS) == null) {
+            val ch = NotificationChannel(NOTIF_CH_PROGRESS, "更新下载进度", NotificationManager.IMPORTANCE_LOW)
+            ch.description = "下载新版本时显示进度"
+            ch.setShowBadge(false)
+            ch.setSound(null, null)
+            mgr.createNotificationChannel(ch)
+        }
+        if (mgr.getNotificationChannel(NOTIF_CH_RESULT) == null) {
+            val ch = NotificationChannel(NOTIF_CH_RESULT, "更新下载结果", NotificationManager.IMPORTANCE_DEFAULT)
+            ch.description = "下载完成或失败时提醒"
+            ch.setShowBadge(true)
+            mgr.createNotificationChannel(ch)
+        }
+    }
+
+    private fun notifAllowed(): Boolean {
+        return if (android.os.Build.VERSION.SDK_INT >= 33) {
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else true
+    }
+
+    private fun requestNotifPermissionOnce() {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && !notifAllowed()) {
+            try { requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 5204) } catch (e: Throwable) {}
+        }
+    }
+
+    private fun installPendingIntent(uriStr: String): PendingIntent {
+        val i = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+            setDataAndType(android.net.Uri.parse(uriStr), "application/vnd.android.package-archive")
+            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return PendingIntent.getActivity(
+            this, NOTIF_ID_DONE, i,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun showProgressNotif(pct: Int) {
+        if (!notifAllowed()) return
+        ensureUpdateChannels()
+        val p = pct.coerceIn(0, 100)
+        val b = NotificationCompat.Builder(this, NOTIF_CH_PROGRESS)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("正在下载翻个谱更新")
+            .setContentText(if (p < 100) "已完成 $p%" else "正在校验安装包")
+            .setProgress(100, p, false)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+        try { NotificationManagerCompat.from(this).notify(NOTIF_ID_PROGRESS, b.build()) } catch (e: Throwable) {}
+    }
+
+    private fun cancelProgressNotif() {
+        try { NotificationManagerCompat.from(this).cancel(NOTIF_ID_PROGRESS) } catch (e: Throwable) {}
+    }
+
+    private fun showDoneNotif(uriStr: String) {
+        cancelProgressNotif()
+        if (!notifAllowed()) return
+        ensureUpdateChannels()
+        val b = NotificationCompat.Builder(this, NOTIF_CH_RESULT)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("更新已下载完成")
+            .setContentText("点按这里安装最新版翻个谱")
+            .setAutoCancel(true)
+            .setContentIntent(installPendingIntent(uriStr))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        try { NotificationManagerCompat.from(this).notify(NOTIF_ID_DONE, b.build()) } catch (e: Throwable) {}
+    }
+
+    private fun showFailNotif(msg: String) {
+        cancelProgressNotif()
+        if (!notifAllowed()) return
+        ensureUpdateChannels()
+        val open = PendingIntent.getActivity(
+            this, NOTIF_ID_FAIL,
+            android.content.Intent(this, MainActivity::class.java).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val b = NotificationCompat.Builder(this, NOTIF_CH_RESULT)
+            .setSmallIcon(android.R.drawable.stat_notify_error)
+            .setContentTitle("更新下载失败")
+            .setContentText("点按返回应用，可重新下载")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("下载失败：" + msg + "\n请连接加速器后重试。"))
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        try { NotificationManagerCompat.from(this).notify(NOTIF_ID_FAIL, b.build()) } catch (e: Throwable) {}
+    }
 
     private fun fetchJson(url: String): String {
         val req = okhttp3.Request.Builder().url(url)

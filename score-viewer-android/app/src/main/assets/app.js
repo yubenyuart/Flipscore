@@ -74,7 +74,7 @@
 
   var App = {
     /* 发版时改这里；导出诊断日志、关于弹窗都读它 */
-    version: '5.1.41',
+    version: '5.1.42',
     docs: [],
     folders: [],
     view: 'library',
@@ -9645,37 +9645,37 @@
     var p = updWait[id]; if (!p) return; delete updWait[id];
     if (ok) p.res(payload); else p.rej(new Error(payload || '检查更新失败'));
   };
-  window.__updateProgress = function (id, pct) { if (window.__updProg) window.__updProg(pct); };
+  /* 进度走系统通知栏，页面里不再显示下载弹窗 */
+  window.__updateProgress = function (id, pct) {};
   window.__updateDone = function (id, ok, payload) {
     var p = updWait[id]; if (!p) return; delete updWait[id];
     if (ok) p.res(payload); else p.rej(new Error(payload || '下载失败'));
   };
   function promptInstallApk(uri) {
+    /* 安装入口在通知栏（点通知即安装）；回到应用只做提醒，不弹窗挡住阅读 */
     if (!uri) return;
     updState.pendingUri = uri;
-    openConfirm({
-      title: '下载完成',
-      text: '安装包已保存到「下载」目录，是否立即安装？',
-      confirmLabel: '安装', cancelLabel: '稍后',
-      onConfirm: function () {
-        try { window.ScoreStand.installUpdate(uri); } catch (e) { toast('无法启动安装', 2200); }
-      }
-    });
+    toast('更新已下载完成，可在通知栏点按安装', 2600);
   }
   window.__updateInstallPrompt = function (uri) { promptInstallApk(uri); };
   function startUpdateDownload(info) {
+    updState.lastInfo = info;
     var name = 'FlipScore-' + String(info.tag || 'latest').replace(/[^0-9A-Za-z._-]/g, '') + '.apk';
-    loading(true, '正在下载更新 0%');
-    window.__updProg = function (pct) { loading(true, '正在下载更新 ' + pct + '%'); };
+    toast('已开始下载更新，进度见通知栏', 2200);
     var id = window.ScoreStand.downloadUpdate(info.url, name);
     updWait[id] = {
       res: function (uri) {
-        window.__updProg = null; loadingDone();
-        promptInstallApk(uri);
+        updState.pendingUri = uri || '';
+        toast('下载完成，可在通知栏点按安装', 2600);
       },
       rej: function (e) {
-        window.__updProg = null; loadingDone();
-        toast('下载失败：' + (e && e.message ? e.message : '网络错误'), 2800);
+        var msg = e && e.message ? e.message : '网络错误';
+        openConfirm({
+          title: '更新下载失败',
+          text: msg + '\n\n请连接加速器后重试。',
+          confirmLabel: '重试', cancelLabel: '取消',
+          onConfirm: function () { startUpdateDownload(updState.lastInfo || info); }
+        });
       }
     };
   }
@@ -9716,7 +9716,12 @@
         if (msg.indexOf('404') >= 0) {
           openConfirm({ title: '还没有发布过版本', text: 'GitHub 仓库上还没有 Release，发布一个带 APK 的版本后就能在这里检查更新。' });
         } else {
-          toast('检查更新失败：' + msg, 2800);
+          openConfirm({
+            title: '检查更新失败',
+            text: msg + '\n\n如果一直失败，请连接加速器后重试。',
+            confirmLabel: '重试', cancelLabel: '取消',
+            onConfirm: function () { checkUpdateFlow(); }
+          });
         }
       }
     };

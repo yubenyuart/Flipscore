@@ -12,6 +12,8 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- 检查更新后安装新版本 APK -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <!-- 下载更新时在通知栏显示进度/完成提醒（Android 13+ 需运行时授权） -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
 
     <application
