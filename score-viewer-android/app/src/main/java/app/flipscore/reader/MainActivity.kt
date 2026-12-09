@@ -910,7 +910,7 @@ class MainActivity : Activity(), LifecycleOwner {
             runOnUiThread { requestNotifPermissionOnce() }
             updateExec.execute {
                 try {
-                    runOnUiThread { showProgressNotif(0) }
+                    runOnUiThread { updateDownloading = true; showProgressNotif(0) }
                     val uri = downloadApk(url, fileName) { pct ->
                         runOnUiThread { showProgressNotif(pct) }
                         val js = "window.__updateProgress && window.__updateProgress(" +
@@ -918,14 +918,14 @@ class MainActivity : Activity(), LifecycleOwner {
                         webView.post { webView.evaluateJavascript(js, null) }
                     }
                     pendingUpdateUri = uri.toString()
-                    runOnUiThread { showDoneNotif(uri.toString()) }
+                    runOnUiThread { showDoneNotif(uri.toString()); webView.postDelayed({ cancelProgressNotif() }, 400) }
                     val js = "window.__updateDone && window.__updateDone(" +
                         org.json.JSONObject.quote(id) + ",true," + org.json.JSONObject.quote(uri.toString()) + ")"
                     webView.post { webView.evaluateJavascript(js, null) }
                 } catch (e: Throwable) {
                     android.util.Log.w("Update", "download failed", e)
                     val msg = e.message ?: "下载失败"
-                    runOnUiThread { showFailNotif(msg) }
+                    runOnUiThread { showFailNotif(msg); webView.postDelayed({ cancelProgressNotif() }, 400) }
                     val js = "window.__updateDone && window.__updateDone(" +
                         org.json.JSONObject.quote(id) + ",false," + org.json.JSONObject.quote(msg) + ")"
                     webView.post { webView.evaluateJavascript(js, null) }
@@ -1294,6 +1294,7 @@ class MainActivity : Activity(), LifecycleOwner {
     private val UPDATE_API = "https://api.github.com/repos/Yubenyuart/Flipscore/releases/latest"
     private val updateExec = java.util.concurrent.Executors.newSingleThreadExecutor()
     @Volatile private var pendingUpdateUri: String? = null
+    @Volatile private var updateDownloading = false
     private var updateCall: okhttp3.Call? = null
 
     /* ---------- 更新下载通知（Android 通知规范） ---------- */
@@ -1357,6 +1358,7 @@ class MainActivity : Activity(), LifecycleOwner {
     }
 
     private fun showProgressNotif(pct: Int) {
+        if (!updateDownloading) return
         if (!notifAllowed()) return
         ensureUpdateChannels()
         val p = pct.coerceIn(0, 100)
@@ -1377,6 +1379,7 @@ class MainActivity : Activity(), LifecycleOwner {
     }
 
     private fun showDoneNotif(uriStr: String) {
+        updateDownloading = false
         cancelProgressNotif()
         if (!notifAllowed()) return
         ensureUpdateChannels()
@@ -1391,6 +1394,7 @@ class MainActivity : Activity(), LifecycleOwner {
     }
 
     private fun showFailNotif(msg: String) {
+        updateDownloading = false
         cancelProgressNotif()
         if (!notifAllowed()) return
         ensureUpdateChannels()
@@ -1403,7 +1407,7 @@ class MainActivity : Activity(), LifecycleOwner {
         val b = NotificationCompat.Builder(this, NOTIF_CH_RESULT)
             .setSmallIcon(android.R.drawable.stat_notify_error)
             .setContentTitle("更新下载失败")
-            .setContentText("点按返回应用，可重新下载")
+            .setContentText("请连接加速器后点「重试」")
             .setStyle(NotificationCompat.BigTextStyle().bigText("下载失败：" + msg + "\n请连接加速器后重试。"))
             .setAutoCancel(true)
             .setContentIntent(open)
