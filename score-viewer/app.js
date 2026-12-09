@@ -3888,13 +3888,16 @@
 
     var asw = $('#pref-auto-sync');
     if (asw) {
+      if (!asw.__autoBound) {
+        asw.__autoBound = 1;
+        asw.addEventListener('change', function () {
+          App.prefs.autoSync = !!asw.checked;
+          savePrefs();
+          if (asw.checked) { toast('已开启自动同步', 1400); scheduleAutoSync(1200); }
+          else toast('已关闭自动同步', 1400);
+        });
+      }
       asw.checked = !!App.prefs.autoSync;
-      asw.onchange = function () {
-        App.prefs.autoSync = !!asw.checked;
-        savePrefs();
-        if (asw.checked) { toast('已开启自动同步', 1400); scheduleAutoSync(1200); }
-        else toast('已关闭自动同步', 1400);
-      };
     }
     var noc = $('#pref-online-composer');
     if (noc) {
@@ -9941,9 +9944,7 @@
 
   /* 音量键翻页：只在接了踏板时开。关着时音量键正常调音量/节拍器音量。 */
   function pushVolTurn() {
-    if (window.ScoreStand && typeof window.ScoreStand.setVolumeTurn === 'function') {
-      try { window.ScoreStand.setVolumeTurn(!!App.prefs.volTurn); } catch (e) {}
-    }
+
   }
   (function () {
     var el = $('#pref-vol-turn');

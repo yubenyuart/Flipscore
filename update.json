@@ -1,9 +1,9 @@
 {
   "tag": "v5.1.46",
   "name": "FlipScore 翻个谱 v5.1.46",
-  "notes": "检查更新修复：清单请求加时间戳穿透镜像缓存；镜像顺序调整为 raw / gh-proxy 优先、jsDelivr 最后；清单版本不比当前新时自动再用 GitHub API 复核，避免镜像缓存滞后导致漏更新。",
+  "notes": "检查更新修复：清单请求加时间戳穿透镜像缓存；镜像顺序调整为 raw / gh-proxy 优先、jsDelivr 最后；清单版本不比当前新时自动再用 GitHub API 复核。另：修复自动同步开关点不动；音量键翻页已关闭，音量键恢复为系统调音量。",
   "apk": "FlipScore-v5.1.46.apk",
-  "size": 50089782,
-  "sha256": "b182421d216973be8535a4b3bd01ee641ac44f5ccf9a2c52334dec6b6df4f929",
-  "released_at": "2026-12-10T02:55:00Z"
+  "size": 50089690,
+  "sha256": "e5eb2a5f736daa8d1a4fa48fa02128cf1f02c5f1999008c5a58ee5045bf8908d",
+  "released_at": "2026-12-10T03:00:00Z"
 }

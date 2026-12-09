@@ -2505,14 +2505,9 @@ class MainActivity : Activity(), LifecycleOwner {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (readerActive) {
             val code = event.keyCode
-            /* 音量键翻页做成开关：上台接翻谱器（踏板）时才打开。
-                平时要留着音量键调声音 —— 尤其是调节拍器音量，两者会打架。 */
-            val isVol = (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) && volumeTurn
-            val dir = if (isVol) {
-                if (code == KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1
-            } else {
-                pedalDir(code)
-            }
+            /* 音量键不再翻页：交给系统调音量（含节拍器音量）。踏板/键盘翻页仍由 pedalDir 处理。 */
+            val isVol = false
+            val dir = pedalDir(code)
 
             if (dir != 0) {
                 if (event.action == KeyEvent.ACTION_DOWN && ::webView.isInitialized) {
