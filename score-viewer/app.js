@@ -74,7 +74,7 @@
 
   var App = {
     /* 发版时改这里；导出诊断日志、关于弹窗都读它 */
-    version: '5.1.42',
+    version: '5.1.42.1',
     docs: [],
     folders: [],
     view: 'library',
@@ -9638,7 +9638,12 @@
   }
   function cmpV(a, b) {
     var x = parseV(a), y = parseV(b);
-    for (var i = 0; i < 3; i++) { if (x[i] !== y[i]) return x[i] - y[i]; }
+    /* 支持 5.1.42.1 这种四段版本号：逐段比较，缺的按 0 算 */
+    var n = Math.max(x.length, y.length);
+    for (var i = 0; i < n; i++) {
+      var xi = x[i] || 0, yi = y[i] || 0;
+      if (xi !== yi) return xi - yi;
+    }
     return 0;
   }
   window.__updateChecked = function (id, ok, payload) {

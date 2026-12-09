@@ -1,4 +1,4 @@
-var CACHE_NAME = 'score-stand-v176';
+var CACHE_NAME = 'score-stand-v177';
 var PRECACHE = [
   './',
   './index.html',
