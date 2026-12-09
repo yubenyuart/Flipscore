@@ -16,3 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "ScoreStand"
 include(":app")
+include(":winklab")

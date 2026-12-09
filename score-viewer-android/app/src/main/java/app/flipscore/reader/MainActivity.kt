@@ -50,6 +50,8 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.TextRecognizer
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import org.json.JSONArray
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import kotlin.concurrent.thread
 import kotlin.math.abs
@@ -423,6 +425,13 @@ class MainActivity : Activity(), LifecycleOwner {
         if (::webView.isInitialized) {
             val arg = if (isSystemDark()) "true" else "false"
             webView.evaluateJavascript("window.__setSystemDark && window.__setSystemDark($arg)", null)
+            val uri = pendingUpdateUri
+            if (uri != null) {
+                webView.evaluateJavascript(
+                    "window.__updateInstallPrompt && window.__updateInstallPrompt(" + org.json.JSONObject.quote(uri) + ")",
+                    null
+                )
+            }
         }
     }
 
@@ -760,6 +769,137 @@ class MainActivity : Activity(), LifecycleOwner {
             } catch (e: Throwable) { false }
         }
 
+
+        /* ---------------- NAS 密码（Android Keystore 加密） ---------------- */
+        @JavascriptInterface
+        fun saveNasPassword(p: String): Boolean = saveNasPasswordEncrypted(p)
+
+        @JavascriptInterface
+        fun loadNasPassword(): String = loadNasPasswordEncrypted()
+
+        @JavascriptInterface
+        fun clearNasPassword(): Boolean {
+            clearNasPasswordEncrypted()
+            return true
+        }
+
+
+        /* ---------------- WebDAV（原生异步实现：网络在后台线程跑，不卡 JS/界面） ---------------- */
+        @JavascriptInterface
+        fun davRequest(kind: String, url: String, user: String, pass: String, name: String, b64: String): String {
+            val id = java.util.UUID.randomUUID().toString()
+            davExec.execute {
+                var ok = true
+                var err = ""
+                try {
+                    when (kind) {
+                        "list" -> {
+                            val r = davListJson(url, user, pass)
+                            if (r.startsWith("ERROR:")) { ok = false; err = r.substring(6) } else davResults[id] = r
+                        }
+                        "test" -> {
+                            val r = davTestNative(url, user, pass)
+                            if (r != "OK") { ok = false; err = r } else davResults[id] = "OK"
+                        }
+                        "get" -> {
+                            val r = davGetB64Native(url, user, pass)
+                            if (r.startsWith("ERROR:")) { ok = false; err = r.substring(6) } else davResults[id] = r
+                        }
+                        "put" -> {
+                            val r = davPutB64Native(url, user, pass, name, b64)
+                            if (r != "OK") { ok = false; err = r.removePrefix("ERROR:") } else davResults[id] = "OK"
+                        }
+                        else -> { ok = false; err = "未知操作" }
+                    }
+                } catch (e: Throwable) {
+                    ok = false
+                    err = e.message ?: "连接失败"
+                }
+                val jsArg = org.json.JSONObject.quote(err)
+                webView.post {
+                    webView.evaluateJavascript(
+                        "window.__davDone && window.__davDone(" + org.json.JSONObject.quote(id) + "," + ok + "," + jsArg + ")",
+                        null
+                    )
+                }
+            }
+            return id
+        }
+
+        @JavascriptInterface
+        fun davResult(id: String): String = davResults[id] ?: ""
+
+        @JavascriptInterface
+        fun davAbort() {
+            try { davCurrentCall?.cancel() } catch (e: Throwable) {}
+        }
+
+        @JavascriptInterface
+        fun davFree(id: String) {
+            davResults.remove(id)
+        }
+
+
+        /* ---------------- 检查更新 / 下载 APK ---------------- */
+        @JavascriptInterface
+        fun checkUpdate(): String {
+            val id = java.util.UUID.randomUUID().toString()
+            updateExec.execute {
+                var ok = true
+                var payload = ""
+                try {
+                    payload = parseLatestRelease(fetchJson(UPDATE_API))
+                } catch (e: Throwable) {
+                    ok = false
+                    payload = e.message ?: "检查更新失败"
+                    android.util.Log.w("Update", "check failed", e)
+                }
+                val js = "window.__updateChecked && window.__updateChecked(" +
+                    org.json.JSONObject.quote(id) + "," + ok + "," + org.json.JSONObject.quote(payload) + ")"
+                webView.post { webView.evaluateJavascript(js, null) }
+            }
+            return id
+        }
+
+        @JavascriptInterface
+        fun downloadUpdate(url: String, fileName: String): String {
+            val id = java.util.UUID.randomUUID().toString()
+            updateExec.execute {
+                try {
+                    val uri = downloadApk(url, fileName) { pct ->
+                        val js = "window.__updateProgress && window.__updateProgress(" +
+                            org.json.JSONObject.quote(id) + "," + pct + ")"
+                        webView.post { webView.evaluateJavascript(js, null) }
+                    }
+                    pendingUpdateUri = uri.toString()
+                    val js = "window.__updateDone && window.__updateDone(" +
+                        org.json.JSONObject.quote(id) + ",true," + org.json.JSONObject.quote(uri.toString()) + ")"
+                    webView.post { webView.evaluateJavascript(js, null) }
+                } catch (e: Throwable) {
+                    android.util.Log.w("Update", "download failed", e)
+                    val js = "window.__updateDone && window.__updateDone(" +
+                        org.json.JSONObject.quote(id) + ",false," + org.json.JSONObject.quote(e.message ?: "下载失败") + ")"
+                    webView.post { webView.evaluateJavascript(js, null) }
+                }
+            }
+            return id
+        }
+
+        @JavascriptInterface
+        fun installUpdate(uriStr: String): Boolean {
+            return try {
+                val i = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
+                    setDataAndType(android.net.Uri.parse(uriStr), "application/vnd.android.package-archive")
+                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(i)
+                true
+            } catch (e: Throwable) {
+                android.util.Log.w("Update", "install failed", e)
+                false
+            }
+        }
+
         @JavascriptInterface
         fun copyText(text: String): Boolean {
             return try {
@@ -849,6 +989,336 @@ class MainActivity : Activity(), LifecycleOwner {
         headCalN = 0; headCalPeakYaw = 0f; headCalPeakSpeed = 0f
     }
 
+
+
+    /* ============ NAS 密码：Android Keystore 加密存储 ============
+       默认不存密码；只有用户勾选「记住密码」时才用设备里的 AndroidKeyStore
+       生成 AES-GCM 密钥加密，密文放 SharedPreferences，不再写进 WebView 的明文 localStorage。 */
+    private fun nasSecretPrefs() = getSharedPreferences("nas_secret", MODE_PRIVATE)
+
+    private fun nasSecretKey(): javax.crypto.SecretKey {
+        val alias = "flipscore_nas_secret"
+        val ks = java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        val existing = ks.getEntry(alias, null) as? java.security.KeyStore.SecretKeyEntry
+        if (existing != null) return existing.secretKey
+        val gen = javax.crypto.KeyGenerator.getInstance("AES", "AndroidKeyStore")
+        gen.init(
+            android.security.keystore.KeyGenParameterSpec.Builder(
+                alias,
+                android.security.keystore.KeyProperties.PURPOSE_ENCRYPT or
+                    android.security.keystore.KeyProperties.PURPOSE_DECRYPT
+            )
+                .setBlockModes(android.security.keystore.KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(android.security.keystore.KeyProperties.ENCRYPTION_PADDING_NONE)
+                .build()
+        )
+        return gen.generateKey()
+    }
+
+    private fun saveNasPasswordEncrypted(p: String): Boolean = try {
+        val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(javax.crypto.Cipher.ENCRYPT_MODE, nasSecretKey())
+        val enc = cipher.doFinal(p.toByteArray(Charsets.UTF_8))
+        nasSecretPrefs().edit()
+            .putString("iv", android.util.Base64.encodeToString(cipher.iv, android.util.Base64.NO_WRAP))
+            .putString("enc", android.util.Base64.encodeToString(enc, android.util.Base64.NO_WRAP))
+            .apply()
+        true
+    } catch (e: Throwable) {
+        android.util.Log.w("NasSecret", "save failed", e)
+        false
+    }
+
+    private fun loadNasPasswordEncrypted(): String = try {
+        val prefs = nasSecretPrefs()
+        val ivB = prefs.getString("iv", null)
+        val encB = prefs.getString("enc", null)
+        if (ivB.isNullOrEmpty() || encB.isNullOrEmpty()) {
+            ""
+        } else {
+            val cipher = javax.crypto.Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(
+                javax.crypto.Cipher.DECRYPT_MODE, nasSecretKey(),
+                javax.crypto.spec.GCMParameterSpec(128, android.util.Base64.decode(ivB, android.util.Base64.NO_WRAP))
+            )
+            String(cipher.doFinal(android.util.Base64.decode(encB, android.util.Base64.NO_WRAP)), Charsets.UTF_8)
+        }
+    } catch (e: Throwable) {
+        android.util.Log.w("NasSecret", "load failed", e)
+        ""
+    }
+
+    private fun clearNasPasswordEncrypted() {
+        try { nasSecretPrefs().edit().clear().apply() } catch (e: Throwable) {}
+    }
+
+
+    /* ============ NAS WebDAV：原生实现 ============
+       网页层用 fetch 会被浏览器的 CORS 预检拦住（不少 NAS 的 OPTIONS 响应不带
+       Access-Control-Allow-Origin，浏览器就报 Failed to fetch）。
+       这里改用 HttpURLConnection 直接发 PROPFIND / GET / PUT，JS 只负责拼装和展示。 */
+    private val DAV_PROP_BODY = "<?xml version=\"1.0\" encoding=\"utf-8\"?><propfind xmlns=\"DAV:\"><prop>" +
+        "<displayname/><getcontentlength/><resourcetype/></prop></propfind>"
+
+    /* WebDAV 网络操作在后台线程执行；结果暂存在这里，JS 按 id 取走 */
+    private val davExec: java.util.concurrent.ExecutorService =
+        java.util.concurrent.Executors.newFixedThreadPool(2)
+    private val davResults = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile private var davCurrentCall: okhttp3.Call? = null
+
+
+
+    private fun davBasic(user: String, pass: String): String =
+        "Basic " + android.util.Base64.encodeToString(
+            (user + ":" + pass).toByteArray(Charsets.UTF_8), android.util.Base64.NO_WRAP
+        )
+
+    private val davClient: okhttp3.OkHttpClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(300, java.util.concurrent.TimeUnit.SECONDS)
+            .writeTimeout(300, java.util.concurrent.TimeUnit.SECONDS)
+            .followRedirects(true)
+            .build()
+    }
+
+    private fun davStatusText(code: Int): String = when (code) {
+        401 -> "账号或密码不对"
+        403 -> "没有权限"
+        404 -> "地址不对，这个目录不存在"
+        else -> "服务器返回 $code"
+    }
+
+    private fun davAuthHeader(user: String, pass: String): String = davBasic(user, pass)
+
+    private fun davListJson(urlStr: String, user: String, pass: String): String {
+        return try {
+            val base = urlStr.trim().trimEnd('/')
+            val body = DAV_PROP_BODY.toRequestBody("application/xml; charset=utf-8".toMediaType())
+            val req = okhttp3.Request.Builder().url(base + "/")
+                .header("Authorization", davAuthHeader(user, pass))
+                .header("Depth", "1")
+                .method("PROPFIND", body)
+                .build()
+            val call = davClient.newCall(req)
+            davCurrentCall = call
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) return "ERROR:" + davStatusText(resp.code)
+                val xml = resp.body?.string() ?: ""
+                davParseList(xml)
+            }
+        } catch (e: Throwable) {
+            android.util.Log.w("WebDAV", "list failed", e)
+            davCurrentCall = null
+            "ERROR:" + (e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun davParseList(xml: String): String {
+        return try {
+            val doc = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
+                .parse(xml.byteInputStream(Charsets.UTF_8))
+            val all = doc.getElementsByTagName("*")
+            val out = org.json.JSONArray()
+            for (i in 0 until all.length) {
+                val resp = all.item(i) as? org.w3c.dom.Element ?: continue
+                if (!resp.tagName.endsWith("response")) continue
+                val kids = resp.getElementsByTagName("*")
+                var isDir = false
+                var href = ""
+                var size = 0L
+                val list = ArrayList<org.w3c.dom.Element>()
+                for (j in 0 until kids.length) (kids.item(j) as? org.w3c.dom.Element)?.let { list.add(it) }
+                for (k in list) {
+                    when {
+                        k.tagName.endsWith("collection") -> isDir = true
+                        k.tagName.endsWith("href") && href.isEmpty() -> href = k.textContent ?: ""
+                        k.tagName.endsWith("getcontentlength") -> size = k.textContent?.trim()?.toLongOrNull() ?: 0L
+                    }
+                }
+                if (isDir || href.isEmpty()) continue
+                val rawName = href.trimEnd('/').substringAfterLast('/')
+                val name = try { java.net.URLDecoder.decode(rawName, "UTF-8") } catch (e: Throwable) { rawName }
+                if (!name.lowercase().endsWith(".pdf") || name.startsWith(".")) continue
+                out.put(org.json.JSONObject().put("name", name).put("size", size).put("href", href))
+            }
+            out.toString()
+        } catch (e: Throwable) {
+            android.util.Log.w("WebDAV", "parse failed", e)
+            "[]"
+        }
+    }
+
+    private fun davTestNative(urlStr: String, user: String, pass: String): String {
+        return try {
+            val base = urlStr.trim().trimEnd('/')
+            val body = DAV_PROP_BODY.toRequestBody("application/xml; charset=utf-8".toMediaType())
+            val req = okhttp3.Request.Builder().url(base + "/")
+                .header("Authorization", davAuthHeader(user, pass))
+                .header("Depth", "0")
+                .method("PROPFIND", body)
+                .build()
+            val call = davClient.newCall(req)
+            davCurrentCall = call
+            call.execute().use { resp ->
+                if (resp.isSuccessful) "OK"
+                else {
+                    val snippet = try { resp.body?.string()?.take(120) ?: "" } catch (e: Throwable) { "" }
+                    davStatusText(resp.code) + (if (snippet.isNotEmpty()) " · " + snippet else "")
+                }
+            }
+        } catch (e: Throwable) {
+            android.util.Log.w("WebDAV", "test failed", e)
+            davCurrentCall = null
+            "连接失败：" + (e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun davGetB64Native(urlStr: String, user: String, pass: String): String {
+        return try {
+            val req = okhttp3.Request.Builder().url(urlStr)
+                .header("Authorization", davAuthHeader(user, pass))
+                .get()
+                .build()
+            val call = davClient.newCall(req)
+            davCurrentCall = call
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) return "ERROR:" + davStatusText(resp.code)
+                val bytes = resp.body?.bytes() ?: ByteArray(0)
+                android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+            }
+        } catch (e: Throwable) {
+            android.util.Log.w("WebDAV", "get failed", e)
+            davCurrentCall = null
+            "ERROR:" + (e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    private fun davPutB64Native(baseUrl: String, user: String, pass: String, name: String, b64: String): String {
+        return try {
+            val data = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+            val url = baseUrl.trim().trimEnd('/') + "/" + android.net.Uri.encode(name)
+            val req = okhttp3.Request.Builder().url(url)
+                .header("Authorization", davAuthHeader(user, pass))
+                .put(data.toRequestBody("application/pdf".toMediaType()))
+                .build()
+            val call = davClient.newCall(req)
+            davCurrentCall = call
+            call.execute().use { resp ->
+                if (resp.isSuccessful) "OK" else davStatusText(resp.code)
+            }
+        } catch (e: Throwable) {
+            android.util.Log.w("WebDAV", "put failed", e)
+            davCurrentCall = null
+            "ERROR:" + (e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+
+    /* ============ 检查更新 / 下载 APK ============ */
+    private val UPDATE_API = "https://api.github.com/repos/Yubenyuart/Flipscore/releases/latest"
+    private val updateExec = java.util.concurrent.Executors.newSingleThreadExecutor()
+    @Volatile private var pendingUpdateUri: String? = null
+    private var updateCall: okhttp3.Call? = null
+
+    private fun fetchJson(url: String): String {
+        val req = okhttp3.Request.Builder().url(url)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "FlipScore-Android")
+            .build()
+        val call = davClient.newCall(req)
+        updateCall = call
+        call.execute().use { resp ->
+            if (!resp.isSuccessful) throw RuntimeException("HTTP " + resp.code)
+            return resp.body?.string() ?: ""
+        }
+    }
+
+    private fun parseLatestRelease(json: String): String {
+        val o = org.json.JSONObject(json)
+        val assets = o.optJSONArray("assets") ?: org.json.JSONArray()
+        var apkUrl = ""
+        var size = 0L
+        for (i in 0 until assets.length()) {
+            val a = assets.optJSONObject(i) ?: continue
+            val name = a.optString("name", "")
+            if (name.endsWith(".apk", ignoreCase = true)) {
+                apkUrl = a.optString("browser_download_url", "")
+                size = a.optLong("size", 0L)
+                break
+            }
+        }
+        return org.json.JSONObject()
+            .put("tag", o.optString("tag_name", ""))
+            .put("name", o.optString("name", ""))
+            .put("notes", o.optString("body", ""))
+            .put("url", apkUrl)
+            .put("size", size)
+            .toString()
+    }
+
+    private fun downloadApk(url: String, fileName: String, progress: (Int) -> Unit): android.net.Uri {
+        val req = okhttp3.Request.Builder().url(url)
+            .header("User-Agent", "FlipScore-Android")
+            .build()
+        val call = davClient.newCall(req)
+        updateCall = call
+        call.execute().use { resp ->
+            if (!resp.isSuccessful) throw RuntimeException("HTTP " + resp.code)
+            val body = resp.body ?: throw RuntimeException("空响应")
+            val total = body.contentLength()
+            val resolver = contentResolver
+            val api29 = android.os.Build.VERSION.SDK_INT >= 29
+            val values = android.content.ContentValues()
+            val targetName = if (fileName.lowercase().endsWith(".apk")) fileName else fileName + ".apk"
+            if (api29) {
+                values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, targetName)
+                values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
+                values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+                values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+                val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                    ?: throw RuntimeException("无法创建下载文件")
+                resolver.openOutputStream(uri)?.use { os ->
+                    copyWithProgress(body.byteStream(), os, total, progress)
+                } ?: throw RuntimeException("无法写入下载文件")
+                values.clear()
+                values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
+                resolver.update(uri, values, null, null)
+                return uri
+            } else {
+                val dir = java.io.File(cacheDir, "updates")
+                dir.mkdirs()
+                val f = java.io.File(dir, targetName)
+                f.outputStream().use { os -> copyWithProgress(body.byteStream(), os, total, progress) }
+                return androidx.core.content.FileProvider.getUriForFile(
+                    this@MainActivity, "$packageName.fileprovider", f
+                )
+            }
+        }
+    }
+
+    private fun copyWithProgress(
+        input: java.io.InputStream, output: java.io.OutputStream, total: Long, progress: (Int) -> Unit
+    ) {
+        val buf = ByteArray(64 * 1024)
+        var done = 0L
+        var lastPct = -1
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            output.write(buf, 0, n)
+            done += n
+            if (total > 0) {
+                val pct = (done * 100 / total).toInt()
+                if (pct != lastPct && pct % 2 == 0) {
+                    lastPct = pct
+                    progress(pct)
+                }
+            }
+        }
+        output.flush()
+        progress(100)
+    }
 
     private fun notifyWinkState(state: String) {
         if (!::webView.isInitialized) return
@@ -1463,7 +1933,23 @@ class MainActivity : Activity(), LifecycleOwner {
             val media = image.image ?: run { image.close(); return }
             val w = image.width
             val h = image.height
-            val input = InputImage.fromMediaImage(media, image.imageInfo.rotationDegrees)
+            /* 相机分析流给的是 RGBA_8888（眨眼引擎要用），但 ML Kit 的 fromMediaImage
+               只认 JPEG / YUV_420_888，直接塞 MediaImage 会抛
+               "Only JPEG and YUV_420_888 are supported now" 并在分析线程里闪退。
+               这里对非 YUV 的帧改走 Bitmap 通道。 */
+            var tmpBmp: android.graphics.Bitmap? = null
+            val input = try {
+                if (image.format == android.graphics.ImageFormat.YUV_420_888 ||
+                    image.format == android.graphics.ImageFormat.JPEG) {
+                    InputImage.fromMediaImage(media, image.imageInfo.rotationDegrees)
+                } else {
+                    tmpBmp = image.toBitmap()
+                    InputImage.fromBitmap(tmpBmp, image.imageInfo.rotationDegrees)
+                }
+            } catch (e: Throwable) {
+                android.util.Log.w("TurnAnalyzer", "make input failed", e)
+                image.close(); return
+            }
             detector.process(input)
                 .addOnSuccessListener { faces ->
                     val f = pickFace(faces, w, h)
@@ -1476,7 +1962,10 @@ class MainActivity : Activity(), LifecycleOwner {
                         onFrame(f, t)
                     }
                 }
-                .addOnCompleteListener { image.close() }
+                .addOnCompleteListener {
+                    image.close()
+                    try { tmpBmp?.recycle() } catch (e: Throwable) {}
+                }
         }
 
         private fun onFrame(face: com.google.mlkit.vision.face.Face, t: Long) {

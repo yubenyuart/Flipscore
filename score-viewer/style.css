@@ -209,12 +209,11 @@ body.selecting .search-bar { display: none; }
 
 .doc-grid {
   flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch;
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  display: grid; grid-template-columns: repeat(var(--lib-cols, 2), minmax(0, 1fr));
   column-gap: 6px; row-gap: 10px; align-content: start;
   padding: 6px 14px calc(var(--safe-bottom) + 100px);
 }
 body.landscape .doc-grid {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
   padding-left: 18px; padding-right: 18px;
 }
 
@@ -327,7 +326,7 @@ body.landscape .doc-grid {
 .list-mode .name-folder svg { width: 15px; height: 15px; }
 
 /* 列表模式 */
-.doc-grid.list-mode { grid-template-columns: 1fr; column-gap: 0; row-gap: 0; padding-left: 16px; padding-right: 16px; }
+.doc-grid.list-mode { grid-template-columns: repeat(var(--list-cols, 1), minmax(0, 1fr)); column-gap: 0; row-gap: 0; padding-left: 16px; padding-right: 16px; }
 .list-mode .doc-card {
   flex-direction: row; align-items: center; gap: 12px; text-align: left;
   padding: 10px 4px; border-radius: 0; border-bottom: 0.5px solid var(--sep);
@@ -893,7 +892,7 @@ body:not(.reader-chrome-hidden) #page-badge {
 .overview-grid {
   flex: 1 1 auto; min-height: 0; overflow-y: auto;
   touch-action: pan-y; -webkit-overflow-scrolling: touch; overscroll-behavior: contain;
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px 10px;
+  display: grid; grid-template-columns: repeat(var(--ov-cols, 4), minmax(0, 1fr)); gap: 14px 10px;
   padding: 4px 16px 18px;
 }
 .thumb-item { position: relative; padding: 0; border-radius: 6px; }
@@ -1474,18 +1473,16 @@ body.landscape .ctx-head { padding: 9px 14px 7px; }
 /* ---------------- 适配 ---------------- */
 
 @media (min-width: 600px) {
-  .doc-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 10px; padding-left: 22px; padding-right: 22px; }
+  .doc-grid { column-gap: 10px; padding-left: 22px; padding-right: 22px; }
   .doc-cover { width: 70%; }
   .lib-title h1 { font-size: 30px; }
   .overview-grid { grid-template-columns: repeat(6, minmax(0, 1fr)); }
   .settings-scroll { max-width: 640px; margin: 0 auto; width: 100%; }
 }
 @media (min-width: 860px) {
-  .doc-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   .overview-grid { grid-template-columns: repeat(7, minmax(0, 1fr)); }
 }
 @media (min-width: 1180px) {
-  .doc-grid { grid-template-columns: repeat(5, minmax(0, 1fr)); }
   .overview-grid { grid-template-columns: repeat(8, minmax(0, 1fr)); }
 }
 @media (max-width: 380px) {
@@ -1741,3 +1738,71 @@ body.reader-chrome-hidden body.reader-chrome-hidden #metro-panel:not(.hidden) + 
   display: inline-block; color: var(--accent); text-decoration: none;
   font-size: 13.5px; word-break: break-all;
 }
+
+
+/* NAS 地址：最近地址下拉 */
+.nas-url-row { display: flex; gap: 8px; align-items: center; }
+.nas-url-row .settings-input { flex: 1; min-width: 0; }
+.nas-url-more {
+  width: 36px; height: 36px; flex: 0 0 36px; border-radius: 10px;
+  border: 1px solid var(--line); background: var(--surface); color: var(--label-2);
+  font-size: 14px; line-height: 1; display: flex; align-items: center; justify-content: center;
+}
+.nas-url-list {
+  margin-top: 8px; border: 1px solid var(--line); border-radius: 12px;
+  overflow: hidden; background: var(--surface);
+}
+.nas-url-list.hidden { display: none; }
+.nas-url-item {
+  display: flex; align-items: center; gap: 8px; padding: 10px 12px;
+  border-bottom: 1px solid var(--line); font-size: 12.5px; color: var(--label-2);
+}
+.nas-url-item:last-child { border-bottom: 0; }
+.nas-url-item .u { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.nas-url-item .del {
+  border: 0; background: transparent; color: var(--label-3);
+  font-size: 15px; line-height: 1; padding: 2px 4px;
+}
+
+.nas-url-more .chev { width: 16px; height: 16px; }
+
+
+/* 排序与视图：网格视图右侧的子菜单（小/中/大视图） */
+.sheet-row { display: flex; align-items: stretch; }
+.sheet-row > .sheet-item { flex: 1 1 auto; width: auto; min-width: 0; }
+.sheet-arrow {
+  position: relative; z-index: 2;
+  flex: 0 0 44px; border: 0; background: transparent; color: var(--label-3);
+  font-size: 20px; line-height: 1; display: flex; align-items: center; justify-content: center;
+  padding: 0;
+}
+.sub-sheet {
+  position: absolute; z-index: 5; width: 216px; max-width: 46vw;
+  padding: 8px; border-radius: 16px;
+  background: var(--surface-raised);
+  box-shadow: 0 26px 70px rgba(0, 0, 0, 0.34);
+  animation: alert-in 200ms var(--ease-ios) both;
+}
+.sub-sheet .sheet-item { width: 100%; }
+
+
+/* 视图菜单：展开式二级选项（内联在菜单里，保证点击命中） */
+.sheet-sub {
+  margin: 2px 10px 8px; padding: 4px; border-radius: 12px;
+  background: var(--surface-2); overflow: hidden;
+}
+.sheet-sub.hidden { display: none; }
+.sheet-sub .sheet-item { padding: 10px 12px; font-size: 14px; }
+.sheet-sub .sheet-item svg { width: 18px; height: 18px; flex: 0 0 18px; }
+
+
+/* 拖动时滑块和它后面的填充要严格跟手：关掉 width 过渡 */
+#page-badge.scrub .pb-fill { transition: none; }
+#page-badge.scrub .pb-knob { transition: none; }
+
+
+/* 页码滑条：拖动时只走合成层，避免每帧重排 */
+#strip-track { will-change: transform; transform: translate3d(0,0,0); }
+.strip-item { contain: layout paint; }
+#page-badge .pb-fill { will-change: width; }
+#page-badge .pb-knob { will-change: left; }

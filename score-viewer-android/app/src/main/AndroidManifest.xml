@@ -10,10 +10,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 眨眼翻页要用前置摄像头；没装摄像头的设备也能装 -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- 检查更新后安装新版本 APK -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-feature android:name="android.hardware.camera.front" android:required="false" />
 
     <application
-        android:allowBackup="true"
+        android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:label="翻个谱"

@@ -7,18 +7,12 @@ android {
     namespace = "app.flipscore.reader"
     compileSdk = 35
 
-    /* 开源仓库里不放签名密钥：
-       有 app/scorestand.jks 就用它（本地构建），没有就用 debug 签名，
-       别人 clone 下来也能直接 assembleDebug/assembleRelease 打包。 */
     signingConfigs {
         create("release") {
-            val ks = file("scorestand.jks")
-            if (ks.exists()) {
-                storeFile = ks
-                storePassword = System.getenv("FLIPSCORE_KS_PASS") ?: ""
-                keyAlias = System.getenv("FLIPSCORE_KS_ALIAS") ?: ""
-                keyPassword = System.getenv("FLIPSCORE_KS_PASS") ?: ""
-            }
+            storeFile = file("scorestand.jks")
+            storePassword = "scorestand"
+            keyAlias = "scorestand"
+            keyPassword = "scorestand"
         }
     }
 
@@ -26,8 +20,8 @@ android {
         applicationId = "app.flipscore.reader"
         minSdk = 24
         targetSdk = 35
-        versionCode = 147
-        versionName = "5.1.5"
+        versionCode = 182
+        versionName = "5.1.40"
 
         // ML Kit 的模型带了四个 ABI 的原生库（约 1MB）。真机只有 ARM；
         // 去掉 x86 两个能省 18MB —— 这是个人自用包，不值得为模拟器背这个体积。
@@ -42,9 +36,7 @@ android {
         release {
             isMinifyEnabled = false
             isShrinkResources = false
-            if (file("scorestand.jks").exists()) {
-                signingConfig = signingConfigs.getByName("release")
-            }
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 
@@ -71,4 +63,5 @@ dependencies {
     implementation("com.google.mediapipe:tasks-vision:0.10.14")
     // 端上文字识别：给扫描版曲谱判语言用，可再省约 13MB
     implementation("com.google.mlkit:text-recognition-chinese:16.0.1")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
 }

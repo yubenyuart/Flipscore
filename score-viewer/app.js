@@ -74,7 +74,7 @@
 
   var App = {
     /* 发版时改这里；导出诊断日志、关于弹窗都读它 */
-    version: '5.1.5',
+    version: '5.1.40',
     docs: [],
     folders: [],
     view: 'library',
@@ -124,7 +124,7 @@
       noteColors: ['#d92d20', '#16181d', '#1668e3', '#1a9e57'],
       noteCustom: '#ff8a00',
       noteHlWidth: 15, noteEraser: 6, noteEraserMode: 'range',
-      nasUrl: '', nasUser: '', nasPass: '',
+      nasUrl: '', nasUser: '', nasPass: '', nasRemember: false, onlineComposer: false, nasRecent: [],
       wink: false, winkSwap: false, winkDebug: false, sensLevel: 2,
       winkMode: 'blink', blinkSens: 1.0, blinkHold: 130, blinkCal: false, headCal: false, metroBpm: 80, metroBeats: 4, metroTop: 0, volTurn: false, metroDotTop: 0, showTerms: true,
     }
@@ -137,7 +137,41 @@
   }
   function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
   function isLandscape() { return window.innerWidth > window.innerHeight; }
-  function syncOrientation() { document.body.classList.toggle('landscape', isLandscape()); }
+  function syncOrientation() {
+    document.body.classList.toggle('landscape', isLandscape());
+    try { applyAdaptiveLayout(); } catch (e) {}
+  }
+  /* 网格 / 列表一律自适应屏幕，不再做「小/中/大」或手势：
+       手机 / 折叠屏外屏（最短边 < 600dp） → 一行 2 个
+       折叠屏内屏 / 小平板（600 ~ 999dp）   → 一行 4 个
+       大平板（≥ 1000dp）                   → 一行 5 个
+     列表视图：平板两列，手机一列。 */
+  function screenDpMin() {
+    var dpr = window.devicePixelRatio || 1;
+    var w = window.innerWidth || (window.screen && window.screen.width) || 0;
+    var h = window.innerHeight || (window.screen && window.screen.height) || 0;
+    return Math.min(w, h) / (dpr > 0 ? 1 : 1);
+  }
+  function applyAdaptiveLayout() {
+    /* 用 screen（整块屏幕）而不是 innerWidth/Height 判断：
+       innerHeight 会扣掉状态栏/导航栏，折叠屏内屏经常因此从 600dp 掉到 560dp 左右，
+       被误判成「手机」，结果内屏只显示 3 个。 */
+    var dpr = window.devicePixelRatio || 1;
+    var sw = (window.screen && window.screen.width) || window.innerWidth || 0;
+    var sh = (window.screen && window.screen.height) || window.innerHeight || 0;
+    if (Math.max(sw, sh) > 2200) { sw = sw / dpr; sh = sh / dpr; }   // 少数机型 screen 给的是物理像素
+    var dpMin = Math.min(sw, sh);
+    var land = sw > sh;
+    /* 竖屏基准：手机/外屏 2、折叠内屏/小平板 3、大平板 4；横屏永远比竖屏多一格 */
+    /* dp 分类：≥900 大平板；600~899 折叠内屏/小平板；<600 手机/外屏 */
+    var portrait = dpMin >= 900 ? 4 : (dpMin >= 600 ? 3 : 2);
+    var cols = land ? portrait + 1 : portrait;
+    /* 列表视图固定两列 */
+    var listCols = 2;
+    document.documentElement.style.setProperty('--lib-cols', String(cols));
+    document.documentElement.style.setProperty('--list-cols', String(listCols));
+    return cols;
+  }
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
@@ -219,7 +253,14 @@
       if (p.noteEraserMode === 'stroke' || p.noteEraserMode === 'range') App.prefs.noteEraserMode = p.noteEraserMode;
       if (typeof p.nasUrl === 'string') App.prefs.nasUrl = p.nasUrl.slice(0, 200);
       if (typeof p.nasUser === 'string') App.prefs.nasUser = p.nasUser.slice(0, 80);
-      if (typeof p.nasPass === 'string') App.prefs.nasPass = p.nasPass.slice(0, 120);
+      /* 兼容旧版：明文 nasPass 不再读入，随后重写偏好会把它从 localStorage 里抹掉 */
+      if (typeof p.nasRemember === 'boolean') App.prefs.nasRemember = p.nasRemember;
+      if (Array.isArray(p.nasRecent)) {
+        App.prefs.nasRecent = p.nasRecent.filter(function (u) {
+          return typeof u === 'string' && /^https?:\/\//i.test(u) && u.length <= 300;
+        }).slice(0, 8);
+      }
+      if (typeof p.onlineComposer === 'boolean') App.prefs.onlineComposer = p.onlineComposer;
       /* 眨眼翻页每次进入都默认关：不恢复「开」，只能手动打开 */
       if (typeof p.winkSwap === 'boolean') App.prefs.winkSwap = p.winkSwap;
       if (p.winkMode === 'head' || p.winkMode === 'blink') App.prefs.winkMode = p.winkMode;
@@ -236,6 +277,8 @@
       if (typeof p.winkDebug === 'boolean') App.prefs.winkDebug = p.winkDebug;
       if (typeof p.sensLevel === 'number') App.prefs.sensLevel = clamp(p.sensLevel, 1, 5);
     } catch (e) {}
+    /* 旧版本可能把 NAS 密码明文存在 localStorage：重写一遍偏好就抹掉了 */
+    try { savePrefs(); } catch (e) {}
   }
 
   function savePrefs() {
@@ -249,7 +292,8 @@
         noteColors: App.prefs.noteColors, noteCustom: App.prefs.noteCustom,
         noteHlWidth: App.prefs.noteHlWidth, noteEraser: App.prefs.noteEraser,
         noteEraserMode: App.prefs.noteEraserMode,
-        nasUrl: App.prefs.nasUrl, nasUser: App.prefs.nasUser, nasPass: App.prefs.nasPass,
+        nasUrl: App.prefs.nasUrl, nasUser: App.prefs.nasUser, nasRecent: App.prefs.nasRecent,
+        nasRemember: App.prefs.nasRemember, onlineComposer: App.prefs.onlineComposer,
         wink: App.prefs.wink, winkSwap: App.prefs.winkSwap, winkDebug: App.prefs.winkDebug,
         winkMode: App.prefs.winkMode, blinkSens: App.prefs.blinkSens,
         blinkHold: App.prefs.blinkHold, blinkCal: App.prefs.blinkCal,
@@ -257,6 +301,8 @@
       }));
     } catch (e) {}
   }
+
+  try { applyAdaptiveLayout(); } catch (e) {}
 
   var darkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
@@ -915,6 +961,8 @@
   }
 
   async function onlineComposerFor(doc) {
+    /* 默认关闭；设置里打开「联网识别作曲家」才会查 MusicBrainz */
+    if (!App.prefs.onlineComposer) return '';
     var tries = [];
     if (doc.title) tries.push(doc.title);
     var byName = cleanTitle(doc.name || '');
@@ -1174,11 +1222,97 @@
      判重靠「名字 + 字节数」：同名但大小不同，说明 NAS 上那个文件被换过，
      按新文件导入，不做覆盖（宁可多一本，也不悄悄替换掉用户在读的那本）。 */
 
+  /* 原生 WebDAV 桥：有就走原生的，绕开浏览器 CORS。
+     原生侧是异步的（网络在后台线程），JS 用 Promise 等结果，界面不会卡。 */
+  function davBridge() {
+    var SB = window.ScoreStand;
+    return (SB && typeof SB.davRequest === 'function') ? SB : null;
+  }
+  var davWait = {};
+  window.__davDone = function (id, ok, err) {
+    var p = davWait[id];
+    if (!p) return;
+    delete davWait[id];
+    var SB = window.ScoreStand;
+    try {
+      if (ok) {
+        var payload = SB.davResult(id) || '';
+        SB.davFree(id);
+        p.res(payload);
+      } else {
+        try { SB.davFree(id); } catch (e) {}
+        p.rej(new Error(err || '连接失败'));
+      }
+    } catch (e) {
+      p.rej(new Error('连接失败'));
+    }
+  };
+  function davCall(kind, url, user, pass, name, b64) {
+    return new Promise(function (res, rej) {
+      var SB = window.ScoreStand;
+      var id = SB.davRequest(kind, url || '', user || '', pass || '', name || '', b64 || '');
+      davWait[id] = { res: res, rej: rej };
+    });
+  }
+  function bytesToB64(u8) {
+    var parts = [], step = 0x8000;
+    for (var i = 0; i < u8.length; i += step) parts.push(String.fromCharCode.apply(null, u8.subarray(i, i + step)));
+    return btoa(parts.join(''));
+  }
+  function b64ToBytes(b64) {
+    var bin = atob(b64 || '');
+    var out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
   function davCfg() {
     var url = String(App.prefs.nasUrl || '').trim().replace(/\/+$/, '');
     if (!url) return null;
-    if (!/^https?:\/\//i.test(url)) url = 'http://' + url;
+    if (!/^https?:\/\//i.test(url)) {
+      /* 默认 https：公网域名（花生壳/DDNS）基本都是 https；
+         内网地址（192.168/10.x/172.16-31/localhost/.local）才默认 http */
+      var host = url.split('/')[0].split(':')[0];
+      var lan = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(host) || /\.local$/i.test(host);
+      url = (lan ? 'http://' : 'https://') + url;
+    }
     return { url: url, user: App.prefs.nasUser || '', pass: App.prefs.nasPass || '' };
+  }
+
+  /* ---------- 最近使用的 NAS 地址 ---------- */
+  function normalizeNasUrl(u) {
+    var raw = String(u || '').trim();
+    if (!raw) return '';
+    if (!/^https?:\/\//i.test(raw)) {
+      var host = raw.split('/')[0].split(':')[0];
+      var lan = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/i.test(host) || /\.local$/i.test(host);
+      raw = (lan ? 'http://' : 'https://') + raw;
+    }
+    return raw.replace(/\/+$/, '');
+  }
+  function addRecentNas(u) {
+    var url = normalizeNasUrl(u);
+    if (!url) return;
+    var list = Array.isArray(App.prefs.nasRecent) ? App.prefs.nasRecent.slice() : [];
+    list = list.filter(function (x) { return x !== url; });
+    list.unshift(url);
+    App.prefs.nasRecent = list.slice(0, 8);
+    savePrefs();
+    renderNasHistory();
+  }
+  function renderNasHistory() {
+    var box = $('#nas-url-list');
+    if (!box) return;
+    var list = Array.isArray(App.prefs.nasRecent) ? App.prefs.nasRecent : [];
+    if (!list.length) {
+      box.innerHTML = '<div class="nas-url-item"><span class="u">还没有记录，同步或测试成功一次后会记住</span></div>';
+      return;
+    }
+    box.innerHTML = list.map(function (u) {
+      return '<div class="nas-url-item" data-url="' + esc(u) + '">' +
+        '<span class="u">' + esc(u) + '</span>' +
+        '<button class="del" type="button" aria-label="删除这条记录">×</button></div>';
+    }).join('');
   }
 
   /* btoa 只吃 latin1：账号密码里有中文时先转 UTF-8 再编码 */
@@ -1192,6 +1326,12 @@
   }
 
   async function davList(cfg) {
+    if (davBridge()) {
+      var raw = await davCall('list', cfg.url, cfg.user, cfg.pass);
+      var arr = [];
+      try { arr = JSON.parse(raw || '[]'); } catch (e) { arr = []; }
+      return arr.map(function (it) { return { name: it.name, size: it.size, href: it.href || '' }; });
+    }
     var ctl = new AbortController();
     var timer = setTimeout(function () { ctl.abort(); }, 20000);
     try {
@@ -1232,11 +1372,19 @@
   }
 
   function davFileUrl(cfg, item) {
-    var path = item.href.charAt(0) === '/' ? item.href : '/' + item.href;
-    return davOrigin(cfg.url) + path;
+    if (item.href) {
+      var path = item.href.charAt(0) === '/' ? item.href : '/' + item.href;
+      return davOrigin(cfg.url) + path;
+    }
+    return cfg.url.replace(/\/+$/, '') + '/' + encodeURIComponent(item.name);
   }
 
   async function davFetchFile(cfg, item) {
+    if (davBridge()) {
+      var b64 = await davCall('get', davFileUrl(cfg, item), cfg.user, cfg.pass);
+      if (!b64) throw new Error('下载失败');
+      return b64ToBytes(b64).buffer;
+    }
     var ctl = new AbortController();
     var timer = setTimeout(function () { ctl.abort(); }, 180000);
     try {
@@ -1245,6 +1393,34 @@
       return await res.arrayBuffer();
     } catch (e) {
       if (e && e.name === 'AbortError') throw new Error('下载超时');
+      throw e;
+    } finally { clearTimeout(timer); }
+  }
+
+  /* 上传：把本地新导入的谱写回 NAS（PUT 到同步目录） */
+  async function davUpload(cfg, name, buf) {
+    if (davBridge()) {
+      var b64 = bytesToB64(new Uint8Array(buf));
+      var r = await davCall('put', cfg.url, cfg.user, cfg.pass, name, b64);
+      if (r === 'OK') return true;
+      throw new Error('上传失败');
+    }
+    var ctl = new AbortController();
+    var timer = setTimeout(function () { ctl.abort(); }, 180000);
+    try {
+      var url = cfg.url.replace(/\/+$/, '') + '/' + encodeURIComponent(name);
+      var res = await fetch(url, {
+        method: 'PUT',
+        headers: { Authorization: davAuth(cfg), 'Content-Type': 'application/pdf' },
+        body: buf,
+        signal: ctl.signal
+      });
+      if (res.status === 401) throw new Error('账号或密码不对');
+      if (res.status === 403) throw new Error('没有写入权限');
+      if (res.status !== 201 && res.status !== 204 && !res.ok) throw new Error('上传失败 ' + res.status);
+      return true;
+    } catch (e) {
+      if (e && e.name === 'AbortError') throw new Error('上传超时');
       throw e;
     } finally { clearTimeout(timer); }
   }
@@ -1259,10 +1435,15 @@
     }
     App.syncing = true;
     App.taskCancelled = false;
+    addRecentNas(cfg.url);
+    App.syncUI.visible = false;
+    App.syncUI.text = '正在读取 NAS 目录…';
+    App.syncUI.ratio = 0.02;
+    toast('同步已在后台开始 · 点曲谱库右上角刷新可查看进度', 2600);
     try {
-      taskProgress(true, '正在读取 NAS 目录…', 0.02);
+      syncProgressSet('正在读取 NAS 目录…', 0.02);
       var list = await davList(cfg);
-      if (!list.length) { toast('NAS 上没有 PDF', 2200); return; }
+      /* ---------- 下载方向：NAS → 本地 ---------- */
       /* 判重不能只看本地显示名：本地改名（或标题被规整过）之后，
          名字和 NAS 上的文件对不上，就会把同一本再下一次。
          所以导入时记下「来源文件名 + 字节数」当识别码（srcName/srcSize），
@@ -1286,17 +1467,32 @@
         });
         return !(legacy && sizeSeen[it.size] === 1);
       });
-      if (!todo.length) {
-        toast('已是最新 · ' + list.length + ' 本都在本地', 2200);
-        return;
-      }
-      var added = 0, failed = 0;
+
+      /* ---------- 上传方向：本地 → NAS ---------- */
+      /* 只上传 NAS 上还没有的谱（按文件名判重）；同名但内容不同的不覆盖，避免把 NAS 上的旧版冲掉 */
+      var remoteNames = {};
+      list.forEach(function (it) { remoteNames[it.name] = it.size; });
+      var uploads = [];
+      App.docs.forEach(function (d) {
+        if (d.deletedAt || d.kind !== 'pdf' || !d.buffer) return;
+        var base = String(d.srcName || d.name || '').trim();
+        if (!base) return;
+        var fname = base.replace(/[\\/:*?"<>|]/g, '_') + '.pdf';
+        if (remoteNames[fname] != null) return;
+        uploads.push({ name: fname, buf: d.buffer });
+      });
+
+      var added = 0, failed = 0, uploaded = 0, upFailed = 0;
+      var totalSteps = todo.length + uploads.length;
+      var step = 0;
       for (var i = 0; i < todo.length; i++) {
         if (App.taskCancelled) break;
         var it = todo[i];
-        taskProgress(true, '正在下载 ' + (i + 1) + ' / ' + todo.length + ' · ' + it.name,
-          0.04 + 0.94 * (i / todo.length));
+        step++;
+        syncProgressSet('正在下载 ' + (i + 1) + ' / ' + todo.length + ' · ' + it.name,
+          totalSteps ? 0.04 + 0.92 * (step / totalSteps) : 0.5);
         try {
+          if (it.size > 30 * 1024 * 1024) throw new Error('文件超过 30MB，先跳过');
           var buf = await davFetchFile(cfg, it);
           await pdfDocFromBuffer(it.name.replace(/\.pdf$/i, ''), buf,
             { srcName: it.name.replace(/\.pdf$/i, ''), srcSize: it.size });
@@ -1304,19 +1500,43 @@
         } catch (e) {
           failed++;
         }
-        // 每本之间让出一帧：进度条才画得动，界面也不会卡死
+        await new Promise(function (r) { setTimeout(r, 0); });
+      }
+      for (var j = 0; j < uploads.length; j++) {
+        if (App.taskCancelled) break;
+        step++;
+        syncProgressSet('正在上传 ' + (j + 1) + ' / ' + uploads.length + ' · ' + uploads[j].name,
+          totalSteps ? 0.04 + 0.92 * (step / totalSteps) : 0.6);
+        try {
+          if (uploads[j].buf.byteLength > 30 * 1024 * 1024) throw new Error('文件超过 30MB，先跳过');
+          await davUpload(cfg, uploads[j].name, uploads[j].buf);
+          uploaded++;
+        } catch (e) {
+          upFailed++;
+        }
         await new Promise(function (r) { setTimeout(r, 0); });
       }
       App.collection = 'all';
       App.seg = 'scores';
       renderLibrary();
-      if (App.taskCancelled) toast('已停止 · 新增 ' + added + ' 本', 2400);
-      else toast('同步完成 · 新增 ' + added + ' 本' + (failed ? '，失败 ' + failed + ' 本' : ''), 2600);
+      if (App.taskCancelled) {
+        toast('已停止 · 新增 ' + added + ' 本，上传 ' + uploaded + ' 本', 2600);
+      } else {
+        var parts = [];
+        if (added) parts.push('新增 ' + added + ' 本');
+        if (uploaded) parts.push('上传 ' + uploaded + ' 本');
+        if (failed + upFailed) parts.push('失败 ' + (failed + upFailed) + ' 本');
+        if (!parts.length) parts.push('已是最新');
+        toast('同步完成 · ' + parts.join(' · '), 2800);
+      }
     } catch (e) {
       toast('同步失败：' + (e && e.message ? e.message : '未知错误'), 3200);
     } finally {
       App.syncing = false;
-      taskProgress(false);
+      try { syncRing(false); } catch (e) {}
+      if (App.syncUI.visible) hideSyncProgress();
+      App.syncUI.text = '';
+      App.syncUI.ratio = 0;
     }
   }
 
@@ -2027,6 +2247,7 @@
   }
 
   function renderLibrary() {
+    try { updateViewIcon(); } catch (e) {}
     var meta = collectionMeta();
     $('#collection-title').textContent = meta.title;
     var subText = meta.sub;
@@ -2116,6 +2337,7 @@
       return !!el && !el.classList.contains('hidden');
     }
     try {
+      if (App.syncUI && App.syncUI.visible) { hideSyncProgress(); return true; }
       if (shown('wink-cal')) { closeWinkCal(); return true; }
       if (shown('modal-backdrop')) { closeModal(); return true; }
       if (shown('sheet-backdrop')) { closeSheet(); return true; }
@@ -2184,6 +2406,7 @@
   /* ---------------- 弹层 ---------------- */
 
   function closeSheet() {
+    closeSubSheet();
     $('#sheet-backdrop').classList.add('hidden');
     $('#sheet').innerHTML = '';
     syncVolumeMode();
@@ -2191,10 +2414,23 @@
   function openSheet(title, items) {
     var html = '<div class="sheet-title">' + esc(title) + '</div>';
     items.forEach(function (item, i) {
-      html += '<button class="sheet-item ' + (item.danger ? 'danger ' : '') + (item.on ? 'check ' : '') +
+      var btn = '<button class="sheet-item ' + (item.danger ? 'danger ' : '') + (item.on ? 'check ' : '') +
         '" data-sheet="' + i + '" type="button">' + icon(item.icon || 'check') +
         '<span>' + esc(item.label) + '</span>' +
         (item.desc ? '<small>' + esc(item.desc) + '</small>' : '') + '</button>';
+      if (item.arrow) {
+        html += '<div class="sheet-row">' + btn +
+          '<button class="sheet-arrow" data-arrow="' + i + '" type="button" aria-label="更多选项">›</button></div>';
+        if (item.subItems && item.subItems.length) {
+          html += '<div class="sheet-sub hidden" data-subbox="' + i + '">' +
+            item.subItems.map(function (sub, j) {
+              return '<button class="sheet-item ' + (sub.on ? 'check ' : '') + '" data-sub="' + j + '" data-parent="' + i + '" type="button">' +
+                icon(sub.icon || 'check') + '<span>' + esc(sub.label) + '</span></button>';
+            }).join('') + '</div>';
+        }
+      } else {
+        html += btn;
+      }
     });
     html += '<button class="sheet-cancel" id="sheet-cancel" type="button">取消</button>';
     $('#sheet').innerHTML = html;
@@ -2207,8 +2443,75 @@
         if (item && item.action) item.action();
       });
     });
+    $$('#sheet [data-arrow]').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        var idx = Number(btn.getAttribute('data-arrow'));
+        var item = items[idx];
+        var box = document.querySelector('#sheet [data-subbox="' + idx + '"]');
+        if (!box) { if (item && item.onArrow) item.onArrow(btn); return; }
+        var opening = box.classList.contains('hidden');
+        // 其他展开的直接收起，保持只有一个二级菜单
+        $$('#sheet .sheet-sub').forEach(function (el) { el.classList.add('hidden'); });
+        box.classList.toggle('hidden', !opening);
+        if (opening && !box.__bound) {
+          box.__bound = 1;
+          $$('[data-subbox="' + idx + '"] [data-sub]').forEach(function (sb) {
+            sb.addEventListener('click', function (ev) {
+              ev.preventDefault();
+              ev.stopPropagation();
+              var sub = (item.subItems || [])[Number(sb.getAttribute('data-sub'))];
+              if (sub && sub.action) sub.action();
+            });
+          });
+        }
+      });
+    });
     $('#sheet-cancel').addEventListener('click', closeSheet);
     syncVolumeMode();
+  }
+
+  /* 右侧弹出的小菜单（小/中/大视图）：挂在 sheet-backdrop 里，绝对定位到箭头右边 */
+  function openSubSheet(title, items, anchorEl) {
+    closeSubSheet();
+    var bd = $('#sheet-backdrop');
+    if (!bd) return;
+    var html = '<div class="sheet-title">' + esc(title) + '</div>';
+    items.forEach(function (item, i) {
+      html += '<button class="sheet-item ' + (item.on ? 'check ' : '') + '" data-sub="' + i + '" type="button">' +
+        icon(item.icon || 'check') +
+        '<span>' + esc(item.label) + '</span>' +
+        (item.desc ? '<small>' + esc(item.desc) + '</small>' : '') + '</button>';
+    });
+    var box = document.createElement('div');
+    box.className = 'sub-sheet';
+    box.id = 'subsheet';
+    box.setAttribute('role', 'dialog');
+    box.innerHTML = html;
+    bd.appendChild(box);
+    try {
+      var r = anchorEl.getBoundingClientRect();
+      var w = box.offsetWidth || 216, h = box.offsetHeight || 180;
+      var left = r.right + 8;
+      if (left + w > window.innerWidth - 8) left = Math.max(8, r.left - w - 8);
+      var top = Math.min(Math.max(8, r.top - 40), window.innerHeight - h - 8);
+      box.style.left = left + 'px';
+      box.style.top = top + 'px';
+    } catch (e) {}
+    box.addEventListener('click', function (e) { e.stopPropagation(); });
+    $$('#subsheet [data-sub]').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var item = items[Number(btn.getAttribute('data-sub'))];
+        closeSubSheet();
+        if (item && item.action) item.action();
+      });
+    });
+  }
+  function closeSubSheet() {
+    var el = document.getElementById('subsheet');
+    if (el && el.parentNode) el.parentNode.removeChild(el);
   }
 
   function closeModal() { $('#modal-backdrop').classList.add('hidden'); }
@@ -2239,10 +2542,13 @@
   /* iOS 警示框：破坏性操作按钮在左，取消在右；信息框只有一颗按钮 */
   function openConfirm(opts) {
     $('#modal').className = 'modal alert';
-    var actions = opts.destructive
-      ? '<button id="modal-ok" class="destructive" type="button">' + esc(opts.confirmLabel || '删除') + '</button>' +
-        '<button id="modal-cancel" type="button">取消</button>'
-      : '<button id="modal-ok" class="confirm" type="button">' + esc(opts.confirmLabel || '好') + '</button>';
+    var actions = opts.cancelLabel
+      ? '<button id="modal-ok" class="confirm" type="button">' + esc(opts.confirmLabel || '好') + '</button>' +
+        '<button id="modal-cancel" type="button">' + esc(opts.cancelLabel) + '</button>'
+      : (opts.destructive
+        ? '<button id="modal-ok" class="destructive" type="button">' + esc(opts.confirmLabel || '删除') + '</button>' +
+          '<button id="modal-cancel" type="button">取消</button>'
+        : '<button id="modal-ok" class="confirm" type="button">' + esc(opts.confirmLabel || '好') + '</button>');
     $('#modal').innerHTML = '<h3>' + esc(opts.title) + '</h3>' +
       (opts.name ? '<p class="modal-name">' + esc(opts.name) + '</p>' : '') +
       (opts.text ? '<p>' + esc(opts.text) + '</p>' : '') +
@@ -2858,6 +3164,33 @@
     }, 450);
   }
 
+  /* 同步进度页：默认不弹；只有用户点开同步时才显示，其余时间在后台跑 */
+  App.syncUI = App.syncUI || { visible: false, text: '', ratio: 0 };
+  function syncProgressSet(text, ratio) {
+    App.syncUI.text = text || '';
+    App.syncUI.ratio = ratio || 0;
+    syncRing(true, App.syncUI.ratio);
+    if (App.syncUI.visible) taskProgress(true, App.syncUI.text, App.syncUI.ratio);
+  }
+  function showSyncProgress() {
+    if (!App.syncing) return;
+    App.syncUI.visible = true;
+    taskProgress(true, App.syncUI.text || '同步中…', App.syncUI.ratio || 0.02);
+  }
+  function hideSyncProgress() {
+    App.syncUI.visible = false;
+    taskProgress(false);
+  }
+  /* 点进度页以外的任何地方：收回到后台继续同步（不取消） */
+  document.addEventListener('pointerdown', function (e) {
+    if (!App.syncUI || !App.syncUI.visible) return;
+    var box = document.getElementById('loading');
+    if (box && box.contains(e.target)) return;
+    hideSyncProgress();
+    /* 只是把进度页收起来，别让这一次点击再去触发下层按钮 */
+    try { e.stopPropagation(); e.preventDefault(); } catch (err) {}
+  }, true);
+
   function taskProgress(on, text, ratio) {
     var bar = $('#loading-bar');
     var btn = $('#loading-cancel');
@@ -3178,7 +3511,68 @@
     var nu = $('#nas-url'), nuser = $('#nas-user'), npass = $('#nas-pass');
     if (nu) nu.value = App.prefs.nasUrl || '';
     if (nuser) nuser.value = App.prefs.nasUser || '';
-    if (npass) npass.value = App.prefs.nasPass || '';
+    if (npass) {
+      var saved = '';
+      if (App.prefs.nasRemember) {
+        try { saved = window.ScoreStand.loadNasPassword() || ''; } catch (e) { saved = ''; }
+      }
+      npass.value = App.prefs.nasPass || saved || '';
+      App.prefs.nasPass = npass.value;
+    }
+    var nrem = $('#nas-remember');
+    if (nrem) {
+      nrem.checked = !!App.prefs.nasRemember;
+      var nsw = nrem.closest('.switch');
+      if (nsw) nsw.classList.toggle('on', nrem.checked);
+    }
+    var histBtn = $('#nas-url-history');
+    var histBox = $('#nas-url-list');
+    if (histBtn && histBox) {
+      histBtn.addEventListener('click', function (e) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (histBox.classList.contains('hidden')) {
+          renderNasHistory();
+          histBox.classList.remove('hidden');
+        } else {
+          histBox.classList.add('hidden');
+        }
+      });
+      histBox.addEventListener('click', function (e) {
+        var del = e.target.closest ? e.target.closest('.del') : null;
+        var item = e.target.closest ? e.target.closest('.nas-url-item') : null;
+        if (!item) return;
+        e.preventDefault();
+        e.stopPropagation();
+        var url = item.getAttribute('data-url') || '';
+        if (del) {
+          App.prefs.nasRecent = (App.prefs.nasRecent || []).filter(function (x) { return x !== url; });
+          savePrefs();
+          renderNasHistory();
+          return;
+        }
+        if (!url) return;
+        App.prefs.nasUrl = url;
+        var nu = $('#nas-url');
+        if (nu) nu.value = url;
+        savePrefs();
+        histBox.classList.add('hidden');
+        toast('已填入 ' + url, 1600);
+      });
+      document.addEventListener('click', function (e) {
+        if (!histBox.classList.contains('hidden') &&
+            !histBox.contains(e.target) && e.target !== histBtn && !histBtn.contains(e.target)) {
+          histBox.classList.add('hidden');
+        }
+      });
+    }
+
+    var noc = $('#pref-online-composer');
+    if (noc) {
+      noc.checked = !!App.prefs.onlineComposer;
+      var osw = noc.closest('.switch');
+      if (osw) osw.classList.toggle('on', noc.checked);
+    }
   }
 
   /* 把设置页里那三个框写回偏好。测试连接前先调一次，
@@ -3190,7 +3584,20 @@
     if (nuser) { var u = nuser.value.trim(); if (u !== App.prefs.nasUser) { App.prefs.nasUser = u; changed = true; } }
     if (npass) { var p2 = npass.value; if (p2 !== App.prefs.nasPass) { App.prefs.nasPass = p2; changed = true; } }
     if (changed) savePrefs();
+    persistNasPassword();
     return changed;
+  }
+
+  /* NAS 密码：只在内存里用；要记住时交给原生用 Android Keystore 加密保存 */
+  function persistNasPassword() {
+    try {
+      if (!window.ScoreStand) return;
+      if (App.prefs.nasRemember && App.prefs.nasPass) {
+        window.ScoreStand.saveNasPassword(App.prefs.nasPass);
+      } else if (!App.prefs.nasRemember) {
+        window.ScoreStand.clearNasPassword();
+      }
+    } catch (e) {}
   }
 
   function openSettingsView() {
@@ -3275,13 +3682,7 @@
       return { icon: s.icon, label: s.label, desc: App.sort === s.key ? '当前' : '', on: App.sort === s.key,
         action: function () { App.sort = s.key; App.prefs.sort = s.key; savePrefs(); renderLibrary(); renderSettings(); } };
     });
-    var viewItems = [
-      { key: 'grid', icon: 'grid', label: '网格视图' },
-      { key: 'list', icon: 'list', label: '列表视图' }
-    ].map(function (v) {
-      return { icon: v.icon, label: v.label, desc: App.layout === v.key ? '当前' : '', on: App.layout === v.key,
-        action: function () { App.layout = v.key; App.prefs.layout = v.key; savePrefs(); App.enter = 'fade'; renderLibrary(); renderSettings(); } };
-    });
+    var viewItems = [];
     var items = dirItems.concat(sortItems, viewItems);
     if (App.collection === 'trash' && App.seg === 'scores') {
       items.push({ icon: 'trash', label: '清空回收站', danger: true, action: function () {
@@ -3294,7 +3695,26 @@
         } });
       } });
     }
-    openSheet('排序与视图', items);
+    openSheet('排序', items);
+  }
+
+  function openViewSheet() {
+    var items = [
+      { key: 'grid', icon: 'grid', label: '网格视图', desc: App.layout === 'grid' ? '当前' : '',
+        on: App.layout === 'grid',
+        action: function () { App.layout = 'grid'; App.prefs.layout = 'grid'; savePrefs(); App.enter = 'fade'; renderLibrary(); renderSettings(); } },
+      { key: 'list', icon: 'list', label: '列表视图', desc: App.layout === 'list' ? '当前' : '',
+        on: App.layout === 'list',
+        action: function () { App.layout = 'list'; App.prefs.layout = 'list'; savePrefs(); App.enter = 'fade'; renderLibrary(); renderSettings(); } }
+    ];
+    openSheet('视图', items);
+  }
+  function updateViewIcon() {
+    var btn = document.getElementById('btn-view');
+    if (!btn) return;
+    var name = App.layout === 'list' ? 'list' : 'grid';
+    btn.innerHTML = icon(name);
+    btn.setAttribute('aria-label', App.layout === 'list' ? '列表视图' : '网格视图');
   }
 
   function openSettings() {
@@ -3890,49 +4310,57 @@
     return { vw: vw, vh: vh, itemH: itemH, ratio: ratio, itemW: Math.round(itemH * ratio), gap: 10 };
   }
 
-  function stripOffsets() {
-    /* 轨道从 0 开始排（不设 padding）：第 0 页要居中就让整体 translate 成正值，
-       以前给 xs 加了一个「虚构的 pad」，但轨道实际没有 padding —— 于是越往后偏得越多 */
-    var xs = [], x = 0;
-    $$('#strip-track .strip-item').forEach(function (el) {
-      xs.push(x);
-      x += el.offsetWidth + (stripState ? stripState.gap : 10);
-    });
-    return xs;
+  /* 轨道布局只量一次：拖动时每帧读 offsetWidth 会强制同步布局，这是卡顿的根因 */
+  function stripLayoutData() {
+    if (stripState && stripState.offsets) return stripState.offsets;
+    var out = [], x = 0, gap = stripState ? stripState.gap : 10;
+    var track = $('#strip-track');
+    if (!track) return out;
+    for (var i = 0; i < track.children.length; i++) {
+      var el = track.children[i];
+      var w = el.offsetWidth;
+      out.push({ x: x, w: w, center: x + w / 2 });
+      x += w + gap;
+    }
+    if (stripState) stripState.offsets = out;
+    return out;
   }
 
   function layoutStrip() {
     var track = $('#strip-track');
     if (!track || !stripState) return;
-    var xs = stripOffsets();
-    var i = clamp(stripState.baseIdx, 0, xs.length - 1);
-    var el = track.children[i];
-    if (!el) return;
+    var data = stripLayoutData();
+    if (!data.length) return;
+    var i = clamp(stripState.baseIdx, 0, data.length - 1);
     /* 方向按「滚动条」来：手指往右 = 页码变大 = 往后翻，
        带子则朝反方向滚（跟手指相反），这样数字和手指同向、内容仍是清晰的次序 */
-    var off = stripState.vw / 2 - (xs[i] + el.offsetWidth / 2) - stripState.dx * stripState.gain;
-    var firstEl = track.children[0];
-    var lastEl = track.children[track.children.length - 1];
-    var offMax = stripState.vw / 2 - (xs[0] + firstEl.offsetWidth / 2);              // 第 1 页居中
-    var offMin = stripState.vw / 2 - (xs[xs.length - 1] + lastEl.offsetWidth / 2);   // 最后一页居中
+    var off = stripState.vw / 2 - data[i].center - stripState.dx * stripState.gain;
+    var offMax = stripState.vw / 2 - data[0].center;                    // 第 1 页居中
+    var offMin = stripState.vw / 2 - data[data.length - 1].center;      // 最后一页居中
     if (off > offMax) off = offMax;
     if (off < offMin) off = offMin;
-    track.style.transform = 'translate3d(' + off.toFixed(1) + 'px,0,0)';
+    var tf = 'translate3d(' + off.toFixed(1) + 'px,0,0)';
+    if (stripState.lastTf !== tf) { track.style.transform = tf; stripState.lastTf = tf; }
     stripState.offset = off;
   }
 
   function stripTargetByDx() {
-    var track = $('#strip-track');
-    var xs = stripOffsets();
-    if (!track || !xs.length) return App.index;
+    if (!stripState) return App.index;
+    var data = stripLayoutData();
+    if (!data.length) return App.index;
     var centerInTrack = stripState.vw / 2 - stripState.offset;
     var best = 0, bestD = Infinity;
-    for (var i = 0; i < xs.length; i++) {
-      var el = track.children[i];
-      var d = Math.abs(xs[i] + el.offsetWidth / 2 - centerInTrack);
+    for (var i = 0; i < data.length; i++) {
+      var d = Math.abs(data[i].center - centerInTrack);
       if (d < bestD) { bestD = d; best = i; }
     }
     return best;
+  }
+
+  var stripFillTimer = 0;
+  function scheduleFillStrip(delay) {
+    clearTimeout(stripFillTimer);
+    stripFillTimer = setTimeout(function () { try { fillStrip(); } catch (e) {} }, delay == null ? 80 : delay);
   }
 
   function fillStrip() {
@@ -3966,12 +4394,23 @@
     if (!box) return;
     var n = Math.max(1, App.pages.length);
     var curEl = $('#pb-cur'), totalEl = $('#pb-total');
-    if (curEl) curEl.textContent = String(idx + 1);
-    if (totalEl) totalEl.textContent = '/ ' + n;
+    var curTxt = String(idx + 1), totalTxt = '/ ' + n;
+    if (curEl && curEl.textContent !== curTxt) curEl.textContent = curTxt;
+    if (totalEl && totalEl.textContent !== totalTxt) totalEl.textContent = totalTxt;
     var pct = n > 1 ? idx / (n - 1) : 0;
     var fill = box.querySelector('.pb-fill'), knob = box.querySelector('.pb-knob');
     if (fill) fill.style.width = (pct * 100).toFixed(1) + '%';
     if (knob) knob.style.left = (pct * 100).toFixed(1) + '%';
+  }
+
+  /* 拖动时白点严格跟手：直接按指针在胶囊里的百分比画，不经过页码取整 */
+  function paintScrub(pct) {
+    var box = $('#page-badge');
+    if (!box) return;
+    var v = clamp(pct, 0, 1);
+    var fill = box.querySelector('.pb-fill'), knob = box.querySelector('.pb-knob');
+    if (fill) fill.style.width = (v * 100).toFixed(2) + '%';
+    if (knob) knob.style.left = (v * 100).toFixed(2) + '%';
   }
 
   function openStrip() {
@@ -3979,9 +4418,13 @@
     var track = $('#strip-track'), box = $('#page-strip');
     if (!track || !box) return;
     var g = stripGeom();
+    /* 布局数据边建边算，省掉开滑条时对 100+ 个块逐个读 offsetWidth（会强制同步布局，开头一顿卡） */
+    var xs = [], x = 0;
     track.innerHTML = App.pages.map(function (p, i) {
       var ratio = (p.width && p.height) ? p.width / p.height : g.ratio;
       var h = g.itemH, w = Math.round(h * ratio);
+      xs.push({ x: x, w: w, center: x + w / 2 });
+      x += w + g.gap;
       return '<div class="strip-item" data-strip="' + i + '" style="width:' + w + 'px;height:' + h + 'px">' +
         '<img alt="" draggable="false">' +
         '<span class="strip-num">' + (i + 1) + '</span></div>';
@@ -3989,7 +4432,7 @@
     /* 1:1 跟手：手指移多少，带子就移多少，不做任何加速 —— 
        加速会让「手在动、带子按倍率冲」，跟手感直接断掉 */
     stripOnEl = null;
-    stripState = { baseIdx: App.index, target: App.index, dx: 0, vw: g.vw, offset: 0, gap: g.gap, gain: 1 };
+    stripState = { baseIdx: App.index, target: App.index, dx: 0, vw: g.vw, offset: 0, gap: g.gap, gain: 1, offsets: xs };
     box.classList.add('show');
     box.setAttribute('aria-hidden', 'false');
     layoutStrip();
@@ -4007,7 +4450,7 @@
     var i = clamp(idx, 0, n - 1);
     if (i !== stripState.target) {
       stripState.target = i;
-      fillStrip();
+      scheduleFillStrip();
       markStripOn(i);
     }
     stripState.baseIdx = i;
@@ -4052,25 +4495,61 @@
       if (!dragState.opened && Math.abs(dx) > 8) {
         dragState.opened = true;
         openStrip();
+        try { dragState.rect = box.getBoundingClientRect(); } catch (e) { dragState.rect = null; }
         dragState.trackW = Math.max(180, Math.min(window.innerWidth - 48, 460));
         dragState.startPct = (App.pages.length > 1) ? dragState.startIdx / (App.pages.length - 1) : 0;
       }
-      if (dragState.opened) {
-        /* 胶囊是「操作界面」：白点跟着手指走，位置决定页码；
-           上面那条带子只负责把这一页显示出来 */
-        stripShowByPct(dragState.startPct + dx / dragState.trackW);
-      }
+      if (!dragState.opened) return;
+      dragState.clientX = ev.clientX;
+      /* 一帧只算一次：拖动事件比帧还密，逐条处理反而更卡 */
+      if (dragState.raf) return;
+      dragState.raf = requestAnimationFrame(function () {
+        if (!dragState) return;
+        dragState.raf = 0;
+        var pct;
+        /* 胶囊在拖动开始时有一个「变宽」动画，缓存的旧 rect 会又窄又偏，
+           导致手指只动一点点、白点/页码却冲出去很多。这里每帧取最新位置。 */
+        var rect = null;
+        try { rect = box.getBoundingClientRect(); } catch (err) { rect = null; }
+        if (rect && rect.width > 20) {
+          /* 胶囊整条 = 整本书：指针在哪，白点就在哪（左右各让出半个白点） */
+          var pad = 9;
+          pct = (dragState.clientX - rect.left - pad) / Math.max(1, rect.width - pad * 2);
+        } else {
+          pct = dragState.startPct + (dragState.clientX - dragState.x0) / dragState.trackW;
+        }
+        pct = clamp(pct, 0, 1);
+        /* 手指明显慢下来了就先补几张图，不用等完全停手 */
+        var now = (window.performance && performance.now) ? performance.now() : Date.now();
+        var px = Math.abs((dragState.clientX || 0) - (dragState.lastX || dragState.clientX || 0));
+        var dt = Math.max(1, now - (dragState.lastT || now));
+        var speed = px / dt;   // px / ms
+        dragState.lastX = dragState.clientX;
+        dragState.lastT = now;
+        if (speed > 0 && speed < 0.12) scheduleFillStrip(60);
+        /* 上面那条带子：按页取整显示；白点：连续跟手 */
+        stripShowByPct(pct);
+        paintScrub(pct);
+      });
     });
     function end(ev) {
       if (!dragState || (ev && ev.pointerId !== dragState.id)) return;
       if (ev && ev.stopPropagation) ev.stopPropagation();
       var opened = dragState.opened;
+      if (dragState.raf) { try { cancelAnimationFrame(dragState.raf); } catch (e) {} }
       dragState = null;
       try { box.releasePointerCapture(ev.pointerId); } catch (e) {}
       if (opened) closeStrip(true);
       else if (App.pages.length > 1) openPagePrompt();
     }
     box.addEventListener('pointerup', end);
+    window.addEventListener('resize', function () {
+      if (!stripState) return;
+      stripState.offsets = null;
+      var g = stripGeom();
+      stripState.vw = g.vw;
+      layoutStrip();
+    });
     box.addEventListener('pointercancel', function (ev) {
       if (!dragState) return;
       dragState = null;
@@ -6174,7 +6653,7 @@
     });
   }
 
-  /* ---------------- 跟手翻页 ---------------- */
+  /* ---------------- 滑动翻页 ---------------- */
 
   function indicesAt(index) {
     var n = App.pages.length;
@@ -8412,8 +8891,13 @@
       setSeg(App.seg === 'folders' ? 'scores' : 'folders');
     });
     $('#btn-sort').addEventListener('click', openSortSheet);
+  var vBtn = $('#btn-view');
+  if (vBtn) vBtn.addEventListener('click', openViewSheet);
     var syncBtn = $('#btn-sync');
-    if (syncBtn) syncBtn.addEventListener('click', function () { syncFromNas(); });
+    if (syncBtn) syncBtn.addEventListener('click', function () {
+      if (App.syncing) { showSyncProgress(); return; }
+      syncFromNas();
+    });
     $('#empty-action').addEventListener('click', function () {
       $('#file-input').value = ''; $('#file-input').click();
     });
@@ -8695,7 +9179,12 @@
       if (!cfg) { if (detail) detail.textContent = '先填服务器地址'; return; }
       if (detail) detail.textContent = '正在连接…';
       try {
+        if (davBridge()) {
+          var t = await davCall('test', cfg.url, cfg.user, cfg.pass);
+          if (t !== 'OK') throw new Error(t || '连接失败');
+        }
         var list = await davList(cfg);
+        addRecentNas(cfg.url);
         if (detail) detail.textContent = '连接成功 · ' + list.length + ' 个 PDF';
         toast('连接成功 · ' + list.length + ' 个 PDF', 2000);
       } catch (e) {
@@ -8715,7 +9204,7 @@
     $('#row-about').addEventListener('click', function () {
       openConfirm({
         title: 'FlipScore ' + (App.version || ''),
-        text: '把曲谱收进一个干净的架子：竖屏单页、横屏双页、跟手翻页，长按可分享或删除。\n\n'
+        text: '把曲谱收进一个干净的架子：竖屏单页、横屏双页、轻划翻页，长按可分享或删除。\n\n'
           + '开源组件：pdf.js（Apache-2.0）、MediaPipe Face Landmarker（Apache-2.0）、'
           + 'ML Kit（Google 服务条款）、CameraX / AndroidX（Apache-2.0）。\n'
           + '字体：MiSans（小米，免费商用，仅引用系统字体）。\n'
@@ -9057,6 +9546,10 @@
       var d = $('#nas-backdrop');
       if (!d) return;
       d.classList.remove('hidden');
+      var np = $('#nas-pass');
+      if (np && !np.value && App.prefs.nasRemember) {
+        try { var v = window.ScoreStand.loadNasPassword(); if (v) np.value = v; } catch (e) {}
+      }
       syncNasDocLink();
     }
     function closeNas() {
@@ -9071,6 +9564,7 @@
     if (bd) bd.addEventListener('click', function (e) { if (e.target === bd) closeNas(); });
     var go = $('#nas-sync-now');
     if (go) go.addEventListener('click', function () {
+      if (App.syncing) { closeNas(); showSyncProgress(); return; }
       readNasInputs();
       if (!davCfg()) { toast('先填服务器地址', 1800); return; }
       closeNas();
@@ -9085,6 +9579,43 @@
       if (ok) e.preventDefault();
     });
     syncNasDocLink();
+
+    var nrem = $('#nas-remember');
+    if (nrem) {
+      nrem.addEventListener('change', function () {
+        App.prefs.nasRemember = !!nrem.checked;
+        var sw = nrem.closest('.switch');
+        if (sw) sw.classList.toggle('on', nrem.checked);
+        var np = $('#nas-pass');
+        if (nrem.checked) {
+          if (np) App.prefs.nasPass = np.value || App.prefs.nasPass || '';
+          persistNasPassword();
+        } else {
+          App.prefs.nasPass = '';
+          if (np) np.value = '';
+          try { window.ScoreStand.clearNasPassword(); } catch (e) {}
+        }
+        savePrefs();
+      });
+    }
+    var npw = $('#nas-pass');
+    if (npw) {
+      npw.addEventListener('input', function () {
+        App.prefs.nasPass = npw.value;
+        if (App.prefs.nasRemember) {
+          try { window.ScoreStand.saveNasPassword(npw.value); } catch (e) {}
+        }
+      });
+    }
+    var noc = $('#pref-online-composer');
+    if (noc) {
+      noc.addEventListener('change', function () {
+        App.prefs.onlineComposer = !!noc.checked;
+        var sw = noc.closest('.switch');
+        if (sw) sw.classList.toggle('on', noc.checked);
+        savePrefs();
+      });
+    }
   })();
 
   function syncNasDocLink() {
@@ -9093,6 +9624,107 @@
     var link = $('#nas-doc');
     if (link) link.href = NAS_DOC_URL;
   }
+
+  /* ---------------- 检查更新（GitHub Releases） ---------------- */
+  var updWait = {};
+  var updState = { busy: false, pendingUri: '' };
+  function updateBridgeOk() {
+    return !!(window.ScoreStand && typeof window.ScoreStand.checkUpdate === 'function');
+  }
+  function parseV(v) {
+    var a = String(v || '').replace(/^v/i, '').split('.').map(function (x) { return parseInt(x, 10) || 0; });
+    while (a.length < 3) a.push(0);
+    return a;
+  }
+  function cmpV(a, b) {
+    var x = parseV(a), y = parseV(b);
+    for (var i = 0; i < 3; i++) { if (x[i] !== y[i]) return x[i] - y[i]; }
+    return 0;
+  }
+  window.__updateChecked = function (id, ok, payload) {
+    var p = updWait[id]; if (!p) return; delete updWait[id];
+    if (ok) p.res(payload); else p.rej(new Error(payload || '检查更新失败'));
+  };
+  window.__updateProgress = function (id, pct) { if (window.__updProg) window.__updProg(pct); };
+  window.__updateDone = function (id, ok, payload) {
+    var p = updWait[id]; if (!p) return; delete updWait[id];
+    if (ok) p.res(payload); else p.rej(new Error(payload || '下载失败'));
+  };
+  function promptInstallApk(uri) {
+    if (!uri) return;
+    updState.pendingUri = uri;
+    openConfirm({
+      title: '下载完成',
+      text: '安装包已保存到「下载」目录，是否立即安装？',
+      confirmLabel: '安装', cancelLabel: '稍后',
+      onConfirm: function () {
+        try { window.ScoreStand.installUpdate(uri); } catch (e) { toast('无法启动安装', 2200); }
+      }
+    });
+  }
+  window.__updateInstallPrompt = function (uri) { promptInstallApk(uri); };
+  function startUpdateDownload(info) {
+    var name = 'FlipScore-' + String(info.tag || 'latest').replace(/[^0-9A-Za-z._-]/g, '') + '.apk';
+    loading(true, '正在下载更新 0%');
+    window.__updProg = function (pct) { loading(true, '正在下载更新 ' + pct + '%'); };
+    var id = window.ScoreStand.downloadUpdate(info.url, name);
+    updWait[id] = {
+      res: function (uri) {
+        window.__updProg = null; loadingDone();
+        promptInstallApk(uri);
+      },
+      rej: function (e) {
+        window.__updProg = null; loadingDone();
+        toast('下载失败：' + (e && e.message ? e.message : '网络错误'), 2800);
+      }
+    };
+  }
+  async function checkUpdateFlow() {
+    var det = $('#version-detail');
+    if (updState.busy) return;
+    if (!updateBridgeOk()) { toast('当前版本不支持检查更新', 1800); return; }
+    updState.busy = true;
+    if (det) det.textContent = '正在检查更新…';
+    var id = window.ScoreStand.checkUpdate();
+    updWait[id] = {
+      res: function (raw) {
+        updState.busy = false;
+        if (det) det.textContent = '点一下检查更新';
+        var info = {};
+        try { info = JSON.parse(raw || '{}'); } catch (e) { info = {}; }
+        if (!info.url) {
+          openConfirm({ title: '没有可下载的安装包', text: 'Release ' + (info.tag || '') + ' 里没有 .apk 资源。' });
+          return;
+        }
+        var d = cmpV(info.tag, App.version);
+        if (d <= 0) {
+          openConfirm({ title: '已是最新版本', text: '当前 v' + App.version + '，GitHub 上最新是 ' + (info.tag || '?') + '。' });
+          return;
+        }
+        var notes = String(info.notes || '').split('\n').slice(0, 6).join('\n');
+        openConfirm({
+          title: '发现新版本 ' + (info.tag || ''),
+          text: notes || '是否下载更新？',
+          confirmLabel: '下载', cancelLabel: '稍后',
+          onConfirm: function () { startUpdateDownload(info); }
+        });
+      },
+      rej: function (e) {
+        updState.busy = false;
+        if (det) det.textContent = '点一下检查更新';
+        var msg = e && e.message ? e.message : '网络不可用';
+        if (msg.indexOf('404') >= 0) {
+          openConfirm({ title: '还没有发布过版本', text: 'GitHub 仓库上还没有 Release，发布一个带 APK 的版本后就能在这里检查更新。' });
+        } else {
+          toast('检查更新失败：' + msg, 2800);
+        }
+      }
+    };
+  }
+  (function bindVersion() {
+    var row = $('#row-version');
+    if (row) row.addEventListener('click', function () { checkUpdateFlow(); });
+  })();
 
   $('#btn-pages').addEventListener('click', openOverview);
     var uBtn = $('#btn-undo'), rBtn = $('#btn-redo');
@@ -9150,7 +9782,13 @@
     });
     $('#note-undo').addEventListener('click', noteUndoStep);
     var cancelBtn = $('#loading-cancel');
-    if (cancelBtn) cancelBtn.addEventListener('click', function () { App.taskCancelled = true; });
+    if (cancelBtn) cancelBtn.addEventListener('click', function () {
+      if (!App.syncing) { hideSyncProgress(); return; }
+      App.taskCancelled = true;
+      try { window.ScoreStand.davAbort(); } catch (e) {}
+      toast('正在取消同步…', 1800);
+      syncProgressSet('正在取消…', App.syncUI.ratio);
+    });
     $('#note-width').addEventListener('input', function () {
       var v = Number(this.value);
       if (App.note.tool === 'eraser') {
