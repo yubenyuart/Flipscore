@@ -26,8 +26,8 @@ android {
         applicationId = "app.flipscore.reader"
         minSdk = 24
         targetSdk = 35
-        versionCode = 145
-        versionName = "5.1.3"
+        versionCode = 147
+        versionName = "5.1.5"
 
         // ML Kit 的模型带了四个 ABI 的原生库（约 1MB）。真机只有 ARM；
         // 去掉 x86 两个能省 18MB —— 这是个人自用包，不值得为模拟器背这个体积。

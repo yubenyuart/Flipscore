@@ -1,6 +1,6 @@
 # FlipScore · 翻个谱
 
-> 一个为「翻谱」这件事做的 Android 读谱 App：横屏双页、跟手翻页、眨眼/扭头翻页、外文术语中文标注，曲谱只留在本机。
+> 一个为「翻谱」这件事做的 Android 读谱 App：横屏双页、轻划翻页、眨眼/扭头翻页、外文术语中文标注，曲谱只留在本机。
 
 [![Platform](https://img.shields.io/badge/platform-Android-3DDC84?logo=android&logoColor=white)](#)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.x-7F52FF?logo=kotlin&logoColor=white)](#)
@@ -16,7 +16,7 @@
 **FlipScore（翻个谱）** 把「读谱」这件事重新做了一遍：
 
 - **横屏一次看两页，一次翻两页**；竖屏自动退成单页；
-- 翻页跟手，像翻真的纸；
+- **轻微横向一划就立即切到下一页**，不用划到底、也不用等抬手；
 - **眨眼、扭头就能翻页**，手不用离开琴键；
 - 谱面上的 `Adagio`、`渐强`、`♩=46` 旁边直接标中文；
 - 节拍器就在谱面上，点速度术语就能设定；
@@ -29,7 +29,7 @@
 | | 功能 | 说明 |
 |---|---|---|
 | 📖 | **双页 / 单页** | 横屏双页跨页对齐，竖屏单页；缩放作用于整张跨页 |
-| 👆 | **跟手翻页** | 手指拖动页面跟手位移，松手落定 |
+| 👆 | **轻划翻页** | 轻微横向滑动立即切到下一页，不用划到底、不用等抬手 |
 | 😉 | **眨眼翻页** | MediaPipe FaceLandmarker 识别单眼闭合，带校准与灵敏度 |
 | 🙃 | **扭头翻页** | 头部转动触发，带校准、阈值按个人实测写入 |
 | 🔤 | **术语翻译** | 约 300 条乐谱术语；文字层 + 本地 OCR 双通路；标题/歌词不误标 |
@@ -46,7 +46,7 @@
 
 ## 安装
 
-1. 从 [Releases](https://github.com/Yubenyuart/flipscore/releases) 下载最新的 `FlipScore-*.apk`；
+1. 从 [Releases](https://github.com/Yubenyuart/Flipscore/releases) 下载最新的 `FlipScore-*.apk`；
 2. 允许「安装未知来源应用」，安装即可。
 
 > 要求 Android 10（API 29）及以上。相机权限只在开启眨眼/扭头翻页时才会用到。
@@ -96,13 +96,6 @@ tools/                   # 术语识别离线回归脚本
 - NAS 同步是你主动填地址后直连你自己的服务器。
 
 完整说明见应用内 **设置 → 隐私政策**。
-
-## 路线图
-
-- [ ] iPad / iOS 版（WKWebView + Vision OCR）
-- [ ] 华为云空间同步（HUAWEI Drive Kit，需要 AGC 应用注册）
-- [ ] 术语库扩充与在线纠错
-- [ ] 更多翻页动效与手势
 
 ## 许可
 

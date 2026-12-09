@@ -74,7 +74,7 @@
 
   var App = {
     /* 发版时改这里；导出诊断日志、关于弹窗都读它 */
-    version: '5.1.3',
+    version: '5.1.5',
     docs: [],
     folders: [],
     view: 'library',
@@ -192,7 +192,7 @@
 
   var PREFS_KEY = 'scorestand.prefs';
   /* NAS 说明文档地址：仓库建好后改成真实链接 */
-  var NAS_DOC_URL = 'https://github.com/Yubenyuart/flipscore/blob/main/docs/nas-sync.md';
+  var NAS_DOC_URL = 'https://github.com/Yubenyuart/Flipscore/blob/main/docs/nas-sync.md';
 
   function loadPrefs() {
     try {
@@ -8104,11 +8104,19 @@
       gesture.lastX = e.clientX; gesture.lastY = e.clientY;
 
       gesture.totalDx = totalDx;
-      if (gesture.mode === 'turn-ready' && Math.abs(totalDx) > 8 &&
-          Math.abs(totalDx) > Math.abs(totalDy) * 1.15) {
-        /* 不再让纸跟着手走：手势只用来判定「翻不翻、翻几页」，
-           真正换页是一次离散动作，主线程不用管中间过程 */
-        gesture.mode = 'swipe';
+      /* 立刻响应：横向一动就翻，不等抬手。
+         阈值压到 5px（轻微一划也算），快速短划只要 2px；
+         方向必须明显偏横向，避免上下滑滚误翻。 */
+      if (gesture.mode === 'turn-ready') {
+        var ax = Math.abs(totalDx);
+        var ay = Math.abs(totalDy);
+        var fast = Math.abs(gesture.vx || 0) > 0.12;
+        var swipeNow = (ax >= 5 && ax > ay * 1.15) || (fast && ax >= 2 && ax > ay);
+        if (swipeNow) {
+          gesture.mode = 'turned';
+          jumpTurn(totalDx < 0 ? 1 : -1, 1);
+          return;
+        }
       }
     }
   });
@@ -8139,15 +8147,11 @@
       if (App.zoom < 1.03) { App.zoom = 1; App.panX = 0; App.panY = 0; }
       else clampPan();
       applyTransform();
+    } else if (rel === 'turned') {
+      /* 已经在 pointermove 里翻过了，抬手不再重复翻 */
     } else if (rel === 'swipe') {
-      /* 阈值：拖过 5%（最多 30px），或者甩得够快，都算翻页 */
       var d = gesture.totalDx || 0;
-      var vx = gesture.vx || 0;
-      var threshold = Math.min(30, stageEl.clientWidth * 0.05);
-      var go = Math.abs(d) > threshold || (Math.abs(vx) > 0.26 && Math.abs(d) > 3);
-      /* 划一次只翻一页 —— 这是「一页一页看谱」的手感。
-         想快速跑到别处就用底部操作条，不要用滑动手势去跳页 */
-      if (go) jumpTurn(d < 0 ? 1 : -1, 1);
+      if (Math.abs(d) >= 3) jumpTurn(d < 0 ? 1 : -1, 1);
     } else if (mode !== 'note' && !gesture.idle && !gesture.releaseMode) {
       /* 轻点：左右两侧边缘区翻页，只有中间那块才唤出工具栏。
          边缘区按屏宽 18% 算，最小 52px、最大 140px：
@@ -8155,7 +8159,7 @@
       var dx = last.x - gesture.startX;
       var dy = last.y - gesture.startY;
       var dt = Date.now() - gesture.t0;
-      if (Math.abs(dx) < 14 && Math.abs(dy) < 14 && dt < 400) {
+      if (Math.abs(dx) < 6 && Math.abs(dy) < 6 && dt < 400) {
         var box = stageEl.getBoundingClientRect();
         var zone = Math.min(140, Math.max(52, box.width * 0.18));
         var leftEdge = last.x < box.left + zone;
