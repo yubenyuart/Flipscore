@@ -87,7 +87,7 @@
             <button id="btn-del-folder" class="bar-btn danger" type="button" aria-label="删除文件夹">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9.5 7V4.5h5V7M7 7l1 12.5h8L17 7"/></svg>
             </button>
-            <button id="btn-sync" class="bar-btn" type="button" aria-label="从 NAS 同步" title="从 NAS 同步">
+            <button id="btn-sync" class="bar-btn" type="button" aria-label="NAS 双向同步" title="NAS 双向同步">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20.4 4.6v5.2h-5.2"/></svg>
             </button>
             <button id="btn-search" class="bar-btn" type="button" aria-label="搜索">
@@ -335,7 +335,7 @@
             <img class="app-icon" src="icons/app-icon.png" alt="">
           </div>
           <h2>翻个谱</h2>
-          <p>曲谱库 · v5.1.40</p>
+          <p>曲谱库 · v5.1.41</p>
         </div>
 
         <div class="group-label">阅读</div>
@@ -441,7 +441,7 @@
         <div class="group-label">同步</div>
         <div class="group-card">
           <button class="row row-btn" id="row-nas-sync" type="button">
-            <div class="row-main"><b>NAS 同步</b><small>通过 WebDAV 连接你的 NAS / 坚果云 / Alist</small></div>
+            <div class="row-main"><b>NAS 双向同步</b><small>通过 WebDAV 与你的 NAS / 坚果云 / Alist 双向同步</small></div>
             <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
           </button>
         </div>
@@ -450,7 +450,7 @@
         <div class="group-card">
           <button class="row row-btn" id="row-version" type="button">
             <div class="row-main"><b>版本</b><small id="version-detail">点一下检查更新</small></div>
-            <span class="row-value" id="about-version">5.1.40</span>
+            <span class="row-value" id="about-version">5.1.41</span>
           </button>
           <button class="row row-btn" id="row-privacy" type="button">
             <div class="row-main"><b>隐私政策</b><small>相机、曲谱与识别全部在本机处理</small></div>
@@ -511,7 +511,7 @@
           <p>术语翻译的 OCR 在设备本地完成（ML Kit），<b>不把页面图片发到任何服务器</b>。
              识别结果按页缓存在内存里，用于绘制翻译标签。</p>
 
-          <h4>五、NAS 同步（可选）</h4>
+          <h4>五、NAS 双向同步（可选）</h4>
           <p>只有你自己填写地址、账号、密码并点「同步」时才会联网，直连你的 NAS（WebDAV），
              <b>不经过任何中间服务器</b>。同步是双向的：NAS 上有的新曲谱会下载到本机，
              本机新导入、NAS 上没有的曲谱会写回 NAS 的同步目录；不会覆盖 NAS 上已有的同名文件。
@@ -595,9 +595,9 @@
     </div>
 
     <div id="nas-backdrop" class="backdrop hidden">
-      <div class="cloud-sheet" role="dialog" aria-modal="true" aria-label="NAS 同步">
+      <div class="cloud-sheet" role="dialog" aria-modal="true" aria-label="NAS 双向同步">
         <div class="cloud-head">
-          <b>NAS 同步</b>
+          <b>NAS 双向同步</b>
           <button id="nas-x" class="cloud-x" type="button" aria-label="关闭">×</button>
         </div>
         <div class="cloud-body">
