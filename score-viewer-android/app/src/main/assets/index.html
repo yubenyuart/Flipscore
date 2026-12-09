@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+  <meta id="meta-theme" name="theme-color" content="#f2f2f7">
+  <meta name="color-scheme" content="light dark">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>翻个谱 · 曲谱库</title>
+  <script>
+    // 首帧前定色，避免浅色先闪一下再切深色。
+    // 安卓壳通过 ?sysdark=1/0 注入系统深浅色：WebView 里的 prefers-color-scheme
+    // 在部分机型（MIUI/HyperOS）并不可靠，不能只依赖 media query。
+    (function () {
+      try {
+        var p = JSON.parse(localStorage.getItem('scorestand.prefs') || '{}');
+        var t = p.theme || 'auto';
+        var q = /[?&]sysdark=([01])/.exec(location.search);
+        var sysDark = q
+          ? q[1] === '1'
+          : !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+        window.__sysDark = sysDark;
+        var dark = t === 'dark' || (t !== 'light' && sysDark);
+        document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+      } catch (e) {}
+    })();
+    // 壳层在系统深浅色变化时调用
+    window.__setSystemDark = function (dark) {
+      window.__sysDark = !!dark;
+      if (window.__onSystemTheme) window.__onSystemTheme();
+    };
+  </script>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="icon" href="./icons/icon-192.png" type="image/png">
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <div id="app">
+
+    <!-- ==================== 曲谱库 ==================== -->
+    <section id="library-view" class="view active">
+
+      <aside id="drawer" aria-label="侧边栏">
+        <div class="drawer-head">
+          <div class="brand">
+            <div class="brand-mark">
+              <!-- 与桌面图标、设置页同一张：五线谱 + la(左,低) + do(右,高) + 红梁 -->
+              <img class="app-icon" src="icons/app-icon.png" alt="">
+            </div>
+            <div class="brand-text"><strong>翻个谱</strong><small>我的曲谱库</small></div>
+          </div>
+          <div class="segmented" id="drawer-seg" role="tablist">
+            <button type="button" data-seg="scores" class="on">曲谱</button>
+            <button type="button" data-seg="folders">文件夹</button>
+          </div>
+        </div>
+
+        <div class="drawer-scroll">
+          <div class="nav-group" id="collection-nav"></div>
+          <div class="nav-label"><span>文件夹</span><button id="btn-drawer-folder" class="nav-add" type="button" aria-label="新建文件夹"></button></div>
+          <div class="nav-group" id="folder-nav"></div>
+          <div class="nav-sep"></div>
+          <div class="nav-group" id="other-nav"></div>
+        </div>
+
+        <div class="storage-card" id="storage-card">
+          <div class="storage-top"><span>存储空间</span><b id="storage-size">—</b></div>
+          <div class="storage-track"><i id="storage-fill"></i></div>
+          <div class="storage-note" id="storage-note">—</div>
+        </div>
+      </aside>
+
+      <main id="library-main">
+        <header id="lib-header" class="lib-header">
+          <button id="btn-menu" class="bar-btn" type="button" aria-label="打开侧边栏">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 13h16M4 19h10"/></svg>
+          </button>
+          <div class="lib-title">
+            <h1 id="collection-title">所有曲谱</h1>
+            <p id="collection-subtitle">0 本曲谱</p>
+          </div>
+          <div class="header-actions">
+            <button id="btn-folders" class="bar-btn" type="button" aria-label="文件夹">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.8" y="6.6" width="4" height="12.2" rx="1.1"/><rect x="9.4" y="4" width="4.8" height="14.8" rx="1.2"/><path d="M9.4 6.8h4.8M9.4 16h4.8"/><path d="M16.6 6.6l3.1.9a1 1 0 0 1 .7 1.2l-2.6 9.5"/></svg>
+            </button>
+            <button id="btn-del-folder" class="bar-btn danger" type="button" aria-label="删除文件夹">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9.5 7V4.5h5V7M7 7l1 12.5h8L17 7"/></svg>
+            </button>
+            <button id="btn-sync" class="bar-btn" type="button" aria-label="从 NAS 同步" title="从 NAS 同步">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20.4 4.6v5.2h-5.2"/></svg>
+            </button>
+            <button id="btn-search" class="bar-btn" type="button" aria-label="搜索">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2"/><path d="M15.6 15.6L20 20"/></svg>
+            </button>
+            <button id="btn-sort" class="bar-btn" type="button" aria-label="排序与视图">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M4 12h6M4 17h4M18 5v13M15 15l3 3 3-3"/></svg>
+            </button>
+          </div>
+        </header>
+
+        <div id="search-bar" class="search-bar">
+          <label class="search-field">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2"/><path d="M15.6 15.6L20 20"/></svg>
+            <input id="search-input" type="search" placeholder="搜索曲谱名称" autocomplete="off" enterkeyhint="search">
+            <button id="btn-search-clear" class="search-clear" type="button" aria-label="清空">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="currentColor" stroke="none"/><path d="M9 9l6 6M15 9l-6 6" stroke="var(--surface)" stroke-width="2"/></svg>
+            </button>
+          </label>
+          <button id="btn-search-cancel" class="text-btn" type="button">取消</button>
+        </div>
+
+        <div id="selection-bar" class="selection-bar">
+          <button id="sel-cancel" class="text-btn" type="button">取消</button>
+          <b id="sel-count">已选 0 项</b>
+          <button id="sel-all" class="text-btn" type="button">全选</button>
+        </div>
+
+
+        <div id="doc-grid" class="doc-grid"></div>
+
+        <div id="empty-state" class="empty-state hidden">
+          <div class="empty-art">
+            <svg viewBox="0 0 120 120" aria-hidden="true">
+              <rect x="26" y="16" width="68" height="88" rx="10" fill="currentColor" opacity="0.07"/>
+              <path d="M40 40h40M40 52h40M40 64h26" stroke="currentColor" stroke-opacity="0.26" stroke-width="3" stroke-linecap="round"/>
+              <circle cx="86" cy="86" r="17" fill="currentColor" opacity="0.1"/>
+              <path d="M86 79v14M79 86h14" stroke="currentColor" stroke-opacity="0.5" stroke-width="2.6" stroke-linecap="round"/>
+            </svg>
+          </div>
+          <h2 id="empty-title">还没有曲谱</h2>
+          <p id="empty-text">导入 PDF 或多张图片，开始整理你的曲谱。</p>
+          <button id="empty-action" class="pill-btn" type="button">导入曲谱</button>
+        </div>
+      </main>
+
+      <div id="sel-actions" class="sel-actions">
+        <button type="button" data-sel-action="fav"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.6l2.6 5.4 5.9.8-4.3 4.1 1 5.8-5.2-2.8-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z"/></svg><span>收藏</span></button>
+        <button type="button" data-sel-action="move"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h6l2 2h8v10H4z"/><path d="M12 11v5M9.5 13.5L12 11l2.5 2.5"/></svg><span>移动</span></button>
+        <button type="button" data-sel-action="restore"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.8 11a7.5 7.5 0 1 1 2.2 6.2M4 5v6h6"/></svg><span>恢复</span></button>
+        <button type="button" data-sel-action="delete" class="danger"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9.5 7V4.5h5V7M7 7l1 12.5h8L17 7"/></svg><span>删除</span></button>
+      </div>
+
+      <div id="fab-wrap" class="fab-wrap">
+        <div id="fab-menu" class="fab-menu" aria-hidden="true">
+          <button type="button" data-fab="folder"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.8" y="6.6" width="4" height="12.2" rx="1.1"/><rect x="9.4" y="4" width="4.8" height="14.8" rx="1.2"/><path d="M16.6 6.6l3.1.9a1 1 0 0 1 .7 1.2l-2.6 9.5"/></svg><span>新建文件夹</span></button>
+          <button type="button" data-fab="pdf"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h8l4 4V20.5H6z"/><path d="M14 3.5V8h4"/></svg><span>导入 PDF</span></button>
+          <button type="button" data-fab="image"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="M5 16.5l4.5-4.5 3.5 3.5 2.5-2.5 3.5 3.5"/></svg><span>导入图片</span></button>
+          <i class="fab-dot"></i>
+        </div>
+        <button id="fab" class="fab" type="button" aria-label="新建">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5.5v13M5.5 12h13"/></svg>
+        </button>
+      </div>
+
+      <div id="drawer-backdrop" class="drawer-backdrop"></div>
+    </section>
+
+    <!-- ==================== 阅读器 ==================== -->
+    <section id="reader-view" class="view">
+      <header id="reader-top" class="reader-bar reader-top">
+        <button id="btn-back" class="bar-btn" type="button" aria-label="返回">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5L7.5 12l7 7"/></svg>
+        </button>
+        <span id="reader-pad" class="bar-pad" aria-hidden="true"></span>
+        <div class="reader-title">
+          <strong id="reader-name">曲谱</strong>
+          <small id="reader-meta">0 页</small>
+        </div>
+        <button id="btn-wink" class="bar-btn" type="button" aria-label="自动翻页" title="自动翻页 开 / 关">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2.8 12S6.4 6.4 12 6.4 21.2 12 21.2 12 17.6 17.6 12 17.6 2.8 12 2.8 12z"/><circle cx="12" cy="12" r="2.7"/></svg>
+        </button>
+        <button id="btn-pages" class="bar-btn" type="button" aria-label="页面总览">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4.5" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="4.5" width="6.5" height="6.5" rx="1.6"/><rect x="4" y="13" width="6.5" height="6.5" rx="1.6"/><rect x="13.5" y="13" width="6.5" height="6.5" rx="1.6"/></svg>
+        </button>
+        <button id="btn-metronome" class="bar-btn" type="button" aria-label="节拍器">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.2 3.6h5.6L17.6 20.4H6.4L9.2 3.6z"/><path d="M12 17.2L15.4 7.4" stroke-width="1.6"/></svg>
+        </button>
+        <button id="btn-terms" class="bar-btn" type="button" aria-label="音乐术语翻译">
+          <span class="term-glyph">译</span>
+        </button>
+        <button id="btn-reader-more" class="bar-btn" type="button" aria-label="更多">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="5.5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="18.5" cy="12" r="1.6" fill="currentColor" stroke="none"/></svg>
+        </button>
+      </header>
+
+
+      <!-- 节拍器：按 2/3/4/6 分组，第一拍重音 -->
+      <div id="metro-panel" class="metro-panel hidden" role="dialog" aria-label="节拍器">
+        <div class="metro-head">
+          <b>节拍器</b>
+          <button id="metro-close" class="metro-x" type="button" aria-label="关闭">×</button>
+        </div>
+        <div class="metro-beats" id="metro-beats">
+          <button type="button" data-beats="2">2</button>
+          <button type="button" data-beats="3">3</button>
+          <button type="button" data-beats="4">4</button>
+          <button type="button" data-beats="6">6</button>
+        </div>
+        <div class="metro-dots" id="metro-dots"></div>
+        <div class="metro-bpm">
+          <button id="metro-down" type="button" aria-label="减慢">−</button>
+          <span><b id="metro-bpm-val">80</b><small>BPM</small></span>
+          <button id="metro-up" type="button" aria-label="加快">+</button>
+        </div>
+        <input type="range" id="metro-range" min="40" max="220" step="1" value="80" class="metro-range" aria-label="速度">
+        <button id="metro-toggle" class="metro-go" type="button">开始</button>
+      </div>
+      <button id="metro-dot" class="metro-dot" type="button" aria-label="节拍器（可拖动，点开设置）">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.2 4.2h5.6L17.4 19.8H6.6L9.2 4.2z"/><path d="M12 16.6L15.1 7.8" stroke-width="1.5"/></svg>
+      </button>
+      <main id="stage" aria-label="曲谱显示区">
+        <div id="spread">
+          <section class="page-slot" data-slot="0"><div class="page-media"></div></section>
+          <section class="page-slot" data-slot="1"><div class="page-media"></div></section>
+        </div>
+        <!-- 胶片模式：按住页码左右拖，整本书变成一条横排缩略页，拖动只做位移 -->
+        <div id="page-strip" class="page-strip" aria-hidden="true">
+          <div id="strip-track" class="strip-track"></div>
+        </div>
+        <!-- 页码胶囊：轻点输入页码，按住左右拖就是快速跳页（拖时展开成一条轨道） -->
+        <div id="page-badge" class="page-badge" role="button" aria-label="页码，按住左右拖动可快速翻页">
+          <i class="pb-fill"></i>
+          <span class="pb-label"><b id="pb-cur">1</b><em id="pb-total">/ 1</em></span>
+          <i class="pb-knob"></i>
+        </div>
+        <div id="wink-debug" class="wink-debug hidden" aria-hidden="true"></div>
+        <div id="eraser-ring" class="eraser-ring" aria-hidden="true"></div>
+      </main>
+
+      <footer id="reader-bottom" class="reader-bar reader-bottom">
+        <button id="btn-prev" class="bar-btn" type="button" aria-label="上一页">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.2 12H6.4"/><path d="M11.3 6.9L6.2 12l5.1 5.1"/></svg>
+        </button>
+        <span id="page-info">1 / 1</span>
+        <button id="btn-next" class="bar-btn" type="button" aria-label="下一页">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.8 12h12.8"/><path d="M12.7 6.9L17.8 12l-5.1 5.1"/></svg>
+        </button>
+        <span class="bar-spacer"></span>
+        <button id="btn-undo" class="bar-btn" type="button" aria-label="撤销" title="撤销" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8.6 7.1L4.2 11.5l4.4 4.4"/><path d="M4.2 11.5h9.1a4.5 4.5 0 0 1 0 9H12"/></svg>
+        </button>
+        <button id="btn-redo" class="bar-btn" type="button" aria-label="重做" title="重做" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.4 7.1l4.4 4.4-4.4 4.4"/><path d="M19.8 11.5h-9.1a4.5 4.5 0 0 0 0 9H12"/></svg>
+        </button>
+        <button id="btn-note" class="bar-btn" type="button" aria-label="笔记">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1.1-4.1L15.6 5.4a2 2 0 0 1 2.8 0l.2.2a2 2 0 0 1 0 2.8L8.1 18.9 4 20z"/><path d="M14.2 6.8l3 3"/></svg>
+        </button>
+        <button id="btn-zoom-out" class="bar-btn" type="button" aria-label="缩小">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2"/><path d="M8.4 12h7.2"/></svg>
+        </button>
+        <div class="zoom-col">
+          <span id="zoom-value" class="zoom-value" aria-live="off">100%</span>
+          <button id="btn-zoom-reset" class="zoom-reset" type="button">恢复</button>
+        </div>
+        <button id="btn-zoom-in" class="bar-btn" type="button" aria-label="放大">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.2"/><path d="M8.4 12h7.2M12 8.4v7.2"/></svg>
+        </button>
+      </footer>
+
+      <div id="note-bar" class="note-bar hidden" role="toolbar" aria-label="笔记工具">
+        <div class="note-row note-top">
+          <div class="note-colors" id="note-colors">
+            <button type="button" class="note-color" data-color-slot="0" aria-label="常用色一"></button>
+            <button type="button" class="note-color" data-color-slot="1" aria-label="常用色二"></button>
+            <button type="button" class="note-color" data-color-slot="2" aria-label="常用色三"></button>
+            <button type="button" class="note-color" data-color-slot="3" aria-label="常用色四"></button>
+            <button id="note-custom" type="button" class="note-color note-color-custom" data-color-slot="4" aria-label="自定义颜色">
+              <svg class="note-pencil" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1.1-4.1L15.6 5.4a2 2 0 0 1 2.8 0l.2.2a2 2 0 0 1 0 2.8L8.1 18.9 4 20z"/><path d="M14.2 6.8l3 3"/></svg>
+            </button>
+          </div>
+          <span class="bar-spacer"></span>
+          <button id="note-undo" class="note-btn" type="button">撤销</button>
+          <button id="note-done" class="note-btn" type="button">完成</button>
+        </div>
+        <div class="note-row note-tools">
+          <button id="note-pen" class="note-btn on" type="button" data-note-tool="pen">笔</button>
+          <button id="note-highlighter" class="note-btn" type="button" data-note-tool="highlighter">荧光</button>
+          <button id="note-eraser" class="note-btn" type="button" data-note-tool="eraser">橡皮</button>
+          <div id="eraser-mode" class="seg hidden" role="group" aria-label="橡皮模式">
+            <button type="button" class="seg-btn on" data-eraser-mode="range">范围</button>
+            <button type="button" class="seg-btn" data-eraser-mode="stroke">笔画</button>
+          </div>
+          <label class="note-slide"><span id="note-width-label">粗细</span><input id="note-width" type="range" min="1" max="14" step="0.5" value="3"></label>
+        </div>
+
+        <!-- 第五个颜色点开就是它：16 个常用色 + 系统调色盘 -->
+        <div id="note-palette" class="note-palette hidden">
+          <div class="np-swatches" id="np-swatches"></div>
+          <div class="np-tools">
+            <label class="np-native"><input type="color" id="np-native" aria-label="更多颜色"><span>更多</span></label>
+            <button id="np-save" class="note-btn" type="button">保存常用</button>
+          </div>
+          <div id="np-targets" class="np-targets hidden">
+            <span>替换到</span>
+            <button type="button" class="def" data-np-target="4">第五</button>
+            <button type="button" data-np-target="0">红</button>
+            <button type="button" data-np-target="1">黑</button>
+            <button type="button" data-np-target="2">蓝</button>
+            <button type="button" data-np-target="3">绿</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="overview-backdrop" class="backdrop hidden">
+        <div id="page-overview" class="page-overview" role="dialog" aria-modal="true" aria-label="页面总览">
+          <div class="sheet-grab"></div>
+          <div class="overview-head">
+            <b>页面总览</b>
+            <span id="overview-count">0 页</span>
+            <button id="btn-close-overview" class="text-btn" type="button">完成</button>
+          </div>
+          <div id="bm-strip" class="bm-strip hidden"></div>
+          <div id="thumb-list" class="overview-grid"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== 设置 ==================== -->
+    <section id="settings-view" class="view" aria-label="设置">
+      <header class="settings-bar">
+        <button id="btn-settings-back" class="bar-btn" type="button" aria-label="返回">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5L7.5 12l7 7"/></svg>
+        </button>
+        <b>设置</b>
+        <span class="bar-spacer"></span>
+      </header>
+
+      <div class="settings-scroll">
+        <div class="settings-hero">
+          <div class="hero-mark">
+            <!-- 五线谱（从下往上：第二间 = A4 小字一组 la，第三间 = C5 小字二组 do）
+                 la 在左、位置低；do 在右、位置高 —— A 比 C 低一个三度 -->
+            <img class="app-icon" src="icons/app-icon.png" alt="">
+          </div>
+          <h2>翻个谱</h2>
+          <p>曲谱库 · v5.1.3</p>
+        </div>
+
+        <div class="group-label">阅读</div>
+        <div class="group-card">
+          <div class="row row-stack">
+            <div class="row-main"><b>主题</b><small>跟随系统，或固定为浅色 / 深色</small></div>
+            <div class="segmented wide" id="theme-seg">
+              <button type="button" data-theme="auto">自动</button>
+              <button type="button" data-theme="light">浅色</button>
+              <button type="button" data-theme="dark">深色</button>
+            </div>
+          </div>
+          <label class="row" for="pref-chrome">
+            <div class="row-main"><b>自动隐藏工具栏</b><small>阅读约 3 秒后收起顶栏与底栏</small></div>
+            <span class="switch"><input type="checkbox" id="pref-chrome"><i></i></span>
+          </label>
+          <div class="row">
+            <div class="row-main"><b>阅读方式</b><small>竖屏单页，横屏自动左右双页</small></div>
+            <span class="row-value muted">自动</span>
+          </div>
+        </div>
+
+        <div class="group-label">曲谱库</div>
+        <div class="group-card">
+          <div class="row">
+            <div class="row-main"><b>默认视图</b></div>
+            <div class="mini-seg" id="layout-seg">
+              <button type="button" data-layout="grid">网格</button>
+              <button type="button" data-layout="list">列表</button>
+            </div>
+          </div>
+          <button class="row row-btn" id="row-sort" type="button">
+            <div class="row-main"><b>排序方式</b></div>
+            <span class="row-value" id="sort-value">最近打开</span>
+            <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
+          </button>
+          <button class="row row-btn" id="row-reprofile" type="button">
+            <div class="row-main"><b>重新识别作曲与调号</b><small id="reprofile-detail">按每本谱第一页的文字重算一遍</small></div>
+            <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
+          </button>
+        </div>
+
+        <div class="group-label">自动翻页</div>
+        <div class="group-card">
+          <div class="row">
+            <div class="row-main"><b>开关在阅读器顶栏</b><small>读谱时点标题右边那只眼睛，相机才会启动</small></div>
+            <span class="row-value" id="wink-detail">未开启</span>
+          </div>
+
+          <div class="row row-stack">
+            <div class="row-main"><b>识别方式</b><small>弹琴（不唱）用眨眼；唱歌时用扭头，嘴和表情不影响</small></div>
+            <div class="segmented wide" id="wink-mode" role="tablist" style="margin-top:6px">
+              <button type="button" data-mode="blink" class="on">眨眼</button>
+              <button type="button" data-mode="head">扭头</button>
+            </div>
+          </div>
+
+          <button class="row row-btn" id="row-blink-cal" type="button">
+            <div class="row-main"><b>识别校准</b><small id="blink-cal-hint">还没校准 · 跟着引导做一遍，阈值按你自己的幅度定</small></div>
+            <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
+          </button>
+
+          <label class="row" for="pref-vol-turn">
+            <div class="row-main"><b>音量键翻页</b><small>接翻谱器/踏板时才打开；关着时音量键照常调声音（包括节拍器）</small></div>
+            <span class="switch"><input type="checkbox" id="pref-vol-turn"><i></i></span>
+          </label>
+
+          <label class="row" for="pref-wink-swap">
+            <div class="row-main"><b>方向对调</b><small>如果翻页方向跟预期相反，打开这个</small></div>
+            <span class="switch"><input type="checkbox" id="pref-wink-swap"><i></i></span>
+          </label>
+
+          <div class="row row-stack" id="row-head-sens">
+            <div class="row-main"><b>扭头灵敏度</b><small id="sens-hint">2 档 · 偏稳</small></div>
+            <input type="range" id="pref-sens" min="1" max="5" step="1" value="2" class="sens-range" aria-label="扭头灵敏度">
+            <div class="sens-scale"><span>更稳</span><span>更灵敏</span></div>
+          </div>
+
+          <div class="row">
+            <div class="row-main"><b>外接踏板 / 键盘</b><small>连上蓝牙踏板或键盘后，PageUp / PageDown、方向键、上一曲 / 下一曲都能翻页；只在阅读器里生效</small></div>
+          </div>
+        </div>
+
+        <div class="group-label">数据</div>
+        <div class="group-card">
+          <button class="row row-btn" id="row-backup-export" type="button">
+            <div class="row-main"><b>导出备份</b><small>书库结构 + 笔记 + 封面；整库不超过 40MB 时连 PDF 一起打包</small></div>
+            <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
+          </button>
+          <button class="row row-btn" id="row-backup-import" type="button">
+            <div class="row-main"><b>从备份恢复</b><small>选之前导出的 .zip；缺原文件的书，同步回来后再恢复一次即可</small></div>
+            <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
+          </button>
+          <div class="row">
+            <div class="row-main"><b>已用空间</b><small id="storage-detail">—</small></div>
+            <span class="row-value" id="settings-storage">—</span>
+          </div>
+          <button class="row row-btn danger" id="row-empty-trash" type="button">
+            <div class="row-main"><b>清空最近删除</b></div>
+            <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
+          </button>
+        </div>
+
+        <div class="group-label">同步</div>
+        <div class="group-card">
+          <button class="row row-btn" id="row-nas-sync" type="button">
+            <div class="row-main"><b>NAS 同步</b><small>通过 WebDAV 连接你的 NAS / 坚果云 / Alist</small></div>
+            <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
+          </button>
+        </div>
+
+        <div class="group-label">关于</div>
+        <div class="group-card">
+          <div class="row">
+            <div class="row-main"><b>版本</b></div>
+            <span class="row-value" id="about-version">4.73.8</span>
+          </div>
+          <button class="row row-btn" id="row-privacy" type="button">
+            <div class="row-main"><b>隐私政策</b><small>相机、曲谱与识别全部在本机处理</small></div>
+            <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
+          </button>
+          <button class="row row-btn" id="row-about" type="button">
+            <div class="row-main"><b>关于 FlipScore</b><small>竖屏单页 · 横屏双页 · 跟手翻页</small></div>
+            <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
+          </button>
+          <button class="row row-btn" id="row-export-log" type="button">
+            <div class="row-main"><b>导出诊断日志</b><small>排查问题时用：把当前状态复制到剪贴板</small></div>
+            <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
+          </button>
+        </div>
+
+        <p class="settings-foot">长按曲谱可分享或删除。</p>
+      </div>
+    </section>
+
+    <input type="file" id="file-input" accept="application/pdf,.pdf,image/*,.fscore,.zip" multiple hidden>
+    <input type="file" id="backup-input" accept=".zip,application/zip" hidden>
+    <!-- 模糊匹配确认：先看 OCR 原文，再选正确的术语 -->
+    <div id="term-dialog" class="term-dialog hidden" role="dialog" aria-modal="true" aria-label="确认术语">
+      <div class="term-dialog-card">
+        <div class="td-head"><b>识别不确定</b><button type="button" class="td-x" onclick="__termDialogClose()" aria-label="关闭">×</button></div>
+        <div class="td-raw-label">OCR 原文</div>
+        <div id="term-raw" class="td-raw"></div>
+        <div class="td-raw-label">选择正确写法</div>
+        <div id="term-cands" class="td-cands"></div>
+      </div>
+    </div>
+    <div id="term-overlay" class="term-overlay" aria-hidden="true"></div>
+    <!-- 隐私政策：完整说明，设置页入口 -->
+    <div id="privacy-dialog" class="term-dialog hidden" role="dialog" aria-modal="true" aria-label="隐私政策">
+      <div class="privacy-card">
+        <div class="td-head"><b>隐私政策</b><button type="button" class="td-x" id="privacy-close" aria-label="关闭">×</button></div>
+        <div class="privacy-body">
+          <p class="privacy-date">生效日期：2026-12-09 · 适用于 FlipScore（翻个谱）Android 版</p>
+
+          <h4>一、总述</h4>
+          <p>FlipScore（中文名「翻个谱」）是一个本地优先的读谱工具：<b>没有账号、没有服务器、不上传你的曲谱</b>。
+             下面逐项说明各类数据在哪里处理、存多久、会不会离开设备。</p>
+
+          <h4>二、相机与人脸</h4>
+          <ul>
+            <li>只有你在阅读器里打开「眨眼 / 扭头翻页」时，才调用前置摄像头。</li>
+            <li>画面只在本机内存里逐帧分析（ML Kit / MediaPipe），用来判断是否眨眼或转头；
+                <b>不录制、不保存、不上传</b>。</li>
+            <li>分析结果只有一个「翻页方向」信号，<b>不生成人脸模板、不做身份识别、不用于训练模型</b>。</li>
+            <li>关掉开关、退出阅读器或切到后台，立即停止取流并释放相机。</li>
+          </ul>
+
+          <h4>三、曲谱文件</h4>
+          <p>你导入的 PDF / 图片只写入本机应用存储（IndexedDB 与沙盒），不会离开设备。
+             只有你主动点「分享 / 导出」时，才会经系统分享面板交给你选择的应用。</p>
+
+          <h4>四、文字识别（OCR）</h4>
+          <p>术语翻译的 OCR 在设备本地完成（ML Kit），<b>不把页面图片发到任何服务器</b>。
+             识别结果按页缓存在内存里，用于绘制翻译标签。</p>
+
+          <h4>五、NAS 同步（可选）</h4>
+          <p>只有你自己填写地址、账号、密码并点「同步」时才会联网，直连你的 NAS（WebDAV），
+             <b>不经过任何中间服务器</b>。账号密码存在本机偏好里，仅用于连接你的 NAS。</p>
+
+          <h4>六、日志与诊断</h4>
+          <p>「导出诊断日志」在本机生成一段文本并复制到剪贴板，由你决定是否发给别人；应用不会自动上传。</p>
+
+          <h4>七、权限说明</h4>
+          <ul>
+            <li><b>相机</b>：仅用于自动翻页（眨眼 / 扭头）。</li>
+            <li><b>网络</b>：访问你配置的 NAS；加载本机页面资源。</li>
+            <li><b>文件</b>：只通过系统文件选择器访问你主动选中的文件。</li>
+          </ul>
+
+          <h4>八、数据删除</h4>
+          <ul>
+            <li>删除曲谱 / 清空回收站：立即从本机删除对应文件与笔记。</li>
+            <li>卸载应用：本机全部数据随之删除。</li>
+            <li>我们不持有任何副本，因为从未上传。</li>
+          </ul>
+
+          <h4>九、第三方组件</h4>
+          <p>PDF.js（Apache-2.0）、MediaPipe Face Landmarker（Apache-2.0）、
+             ML Kit（Google 服务条款）、CameraX / AndroidX（Apache-2.0）、
+             字体 MiSans（小米，免费商用，仅引用系统字体）。
+             完整许可见安装包内 <code>assets/THIRD_PARTY_NOTICES.txt</code>。</p>
+
+          <h4>十、儿童</h4>
+          <p>本应用不面向 14 岁以下儿童，也不收集其任何信息。</p>
+
+          <h4>十一、变更与联系</h4>
+          <p>政策更新会随版本发布，并在本页更新生效日期。
+             如有疑问，可在应用内反馈，或邮件联系：<b>2050593416@qq.com</b>。</p>
+        </div>
+      </div>
+    </div>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <div id="turn-flash" aria-hidden="true"></div>
+
+    <div id="wink-cal" class="wcal hidden" role="dialog" aria-modal="true" aria-label="眨眼校准">
+      <div class="wcal-card">
+        <div class="wcal-stage">
+          <svg class="wcal-figure" viewBox="0 0 200 200" aria-hidden="true">
+            <ellipse class="wcal-face" cx="100" cy="100" rx="44" ry="56"/>
+            <ellipse class="wcal-eye-static" cx="86" cy="90" rx="7.5" ry="4.6"/>
+            <ellipse class="wcal-eye-static" cx="114" cy="90" rx="7.5" ry="4.6"/>
+            <path class="wcal-mouth" d="M91 126q9 7 18 0"/>
+            <g class="wcal-arrow" id="wcal-arrow-l">
+              <path d="M62 100H34"/><path d="M34 100l9-8"/><path d="M34 100l9 8"/>
+            </g>
+            <g class="wcal-arrow" id="wcal-arrow-r">
+              <path d="M138 100h28"/><path d="M166 100l-9-8"/><path d="M166 100l-9 8"/>
+            </g>
+          </svg>
+          <div class="wcal-dots" id="wcal-dots"></div>
+          <div class="wcal-check" id="wcal-check" aria-hidden="true">
+            <svg viewBox="0 0 48 48"><path d="M12 25l8 8 16-17"/></svg>
+          </div>
+        </div>
+        <h3 id="wcal-title">向右快速转头</h3>
+        <p id="wcal-sub">对着屏幕，像甩一下头那样转到右边，再回来</p>
+        <div class="wcal-actions">
+          <button id="wcal-cancel" class="text-btn" type="button">取消</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="ctx-backdrop" class="ctx-backdrop hidden"></div>
+    <div id="ctx" class="ctx hidden" role="menu" aria-label="曲谱操作"></div>
+
+    <div id="share-backdrop" class="backdrop hidden">
+      <div id="share-sheet" class="share-sheet" role="dialog" aria-modal="true" aria-label="分享"></div>
+    </div>
+
+    <div id="nas-backdrop" class="backdrop hidden">
+      <div class="cloud-sheet" role="dialog" aria-modal="true" aria-label="NAS 同步">
+        <div class="cloud-head">
+          <b>NAS 同步</b>
+          <button id="nas-x" class="cloud-x" type="button" aria-label="关闭">×</button>
+        </div>
+        <div class="cloud-body">
+          <div class="cloud-card">
+            <div class="cloud-title">WebDAV 连接</div>
+            <label class="nas-field">
+              <span>服务器地址</span>
+              <input class="settings-input" id="nas-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="http://192.168.31.178:5006">
+            </label>
+            <label class="nas-field">
+              <span>账号</span>
+              <input class="settings-input" id="nas-user" type="text" autocomplete="off" spellcheck="false" placeholder="用户名">
+            </label>
+            <label class="nas-field">
+              <span>密码</span>
+              <input class="settings-input" id="nas-pass" type="password" autocomplete="off" placeholder="密码">
+            </label>
+            <button class="row row-btn" id="row-nas-test" type="button" style="padding-left:0;padding-right:0">
+              <div class="row-main"><b>测试连接</b><small id="nas-test-detail">填好上面三项后点这里</small></div>
+              <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
+            </button>
+            <div class="cloud-actions">
+              <button id="nas-sync-now" class="cloud-btn primary" type="button">立即同步</button>
+            </div>
+          </div>
+          <div class="cloud-card">
+            <div class="cloud-title">说明文档</div>
+            <p class="cloud-desc">怎么在 NAS / 坚果云上开启 WebDAV、地址怎么填、常见报错怎么处理，都在文档里。</p>
+            <a id="nas-doc" href="#" class="nas-doc-link">打开说明文档 · <span id="nas-doc-url"></span></a>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="sheet-backdrop" class="backdrop hidden">
+      <div id="sheet" class="sheet" role="dialog" aria-modal="true"></div>
+    </div>
+    <div id="modal-backdrop" class="backdrop hidden">
+      <div id="modal" class="modal" role="dialog" aria-modal="true"></div>
+    </div>
+    <div id="loading" class="loading hidden">
+      <div class="spinner"></div>
+      <span id="loading-text">处理中…</span>
+      <div id="loading-bar" class="loading-bar hidden"><i></i></div>
+      <button id="loading-cancel" class="loading-cancel hidden" type="button">取消</button>
+    </div>
+  </div>
+
+  <script src="./vendor/pdf.min.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>

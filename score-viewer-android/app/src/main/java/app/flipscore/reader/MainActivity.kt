@@ -1,0 +1,1639 @@
+package app.flipscore.reader
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.res.Configuration
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.drawable.ColorDrawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.util.Base64
+import android.util.Size
+import android.view.KeyEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Button
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.webkit.JavascriptInterface
+import android.webkit.ValueCallback
+import android.webkit.WebChromeClient
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import org.json.JSONArray
+import org.json.JSONObject
+import kotlin.concurrent.thread
+import kotlin.math.abs
+import kotlin.math.hypot
+import java.io.File
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+
+class MainActivity : Activity(), LifecycleOwner {
+
+    /* CameraX 要求 LifecycleOwner；这个 Activity 直接继承 Activity，
+       所以自己拿一个最小的 LifecycleRegistry 顶上（只用于相机绑定/解绑） */
+    private val lifecycleRegistry = LifecycleRegistry(this)
+    override val lifecycle: Lifecycle get() = lifecycleRegistry
+
+    private lateinit var webView: WebView
+    private var filePathCallback: ValueCallback<Array<Uri>>? = null
+    /** 阅读器里（且没写字、没弹层）时接管音量键翻页；其余时候放行给系统调音量 */
+    private var readerActive = false
+    /* 外接踏板/键盘：节流用，以及「第一次收到」时的提示 */
+    private var lastPedalAt = 0L
+    /** 音量键是否用来翻页（默认关：留着调音量/节拍器音量） */
+    private var volumeTurn = false
+
+
+    private fun loadVolumeTurn() {
+        volumeTurn = getSharedPreferences("wink_cal", MODE_PRIVATE).getBoolean("volTurn", false)
+    }
+    private var pedalSeen = false
+
+    /* ---- 眨眼翻页 ---- */
+    /* 翻页识别有两种：单眼眨（MediaPipe，默认）/ 扭头（ML Kit 头部角度）。
+       网页用 setWinkMode 切换，两个都保留。 */
+    private var winkMode = "blink"
+    private var blinkSensitivity = 0.35f
+    private var blinkHoldMs = 130L
+    private var blinkEngine: BlinkEngine? = null
+    private var calView: View? = null
+    private var calTitle: TextView? = null
+    private var calSub: TextView? = null
+    private var calBar: ProgressBar? = null
+    private var calGo: Button? = null
+    private var calStatus: TextView? = null
+    private var calPreview: androidx.camera.view.PreviewView? = null
+    /** 阅读器角落那个「只画线条」的人脸小窗（长按眼睛图标开关） */
+    private var meshPanel: FrameLayout? = null
+    private var meshView: FaceMeshView? = null
+    private var calGuide: CalGuideView? = null
+    private lateinit var previewPark: FrameLayout   // 不校准时预览藏在这里（保持 surface 活着）
+    private var pendingCal = false      // 等用户授权后自动进校准
+    /** 校准请求：引擎是异步创建的，第一次进入时引擎还不存在，
+        必须等 startWink 的监听器里引擎就绪之后再推进阶段，否则页面会卡死在"启动中"。 */
+    private var calRequested = false
+    private var diagSens = 0.35f
+    private var diagBiasL = 1f
+    private var diagBiasR = 1f
+
+    /* 「用翻个谱打开」：系统把 PDF 递过来，页面加载完再分块送进 WebView */
+    private var webReady = false
+    private var pendingExternal: Triple<String, String, ByteArray>? = null
+
+    private var winkWanted = false       // 网页说「现在要眨眼翻页」
+    private var winkRunning = false      // 相机真的在跑
+    private var winkSwap = false         // 左右眼对调（相机镜像/个人习惯）
+    /** 校准模式：true 时只上报「哪只眼眨了一下」，不翻页、不做左右翻转 */
+    private var winkCalibrating = false
+    /** 灵敏度 1~5，1 最稳（要甩得很狠才翻），5 最灵敏 */
+    private var sensLevel = 2
+    private var winkProvider: ProcessCameraProvider? = null
+    /* 戴镜模式：镜片反光多时降低曝光、修补高光，并让引擎把虹膜视线降权 */
+    private var glassesMode = false
+    private var glassesFrames = 0
+    private var winkCamera: androidx.camera.core.Camera? = null
+
+    /** 戴镜时把曝光压一点，从源头少爆掉一些；退出戴镜恢复自动 */
+    private fun applyExposure() {
+        val cam = winkCamera ?: return
+        try {
+            val st = cam.cameraInfo.exposureState
+            if (!st.isExposureCompensationSupported) return
+            val r = st.exposureCompensationRange
+            var target = 0
+            if (glassesMode) {
+                target = if (r.contains(-1)) -1 else r.lower
+            }
+            cam.cameraControl.setExposureCompensationIndex(target)
+        } catch (e: Throwable) {}
+    }
+
+    /** 留住分析用例：旋屏后要更新 targetRotation，否则帧的旋转角按旧方向算，
+        人脸在画面里是歪的、关键点全乱（平板竖放不眨眼的根因之一） */
+    private var winkAnalysis: ImageAnalysis? = null
+    private var winkExecutor: ExecutorService? = null
+    /** 扭头模式用的 ML Kit 人脸检测器（4.68 原方案） */
+    private var winkDetector: com.google.mlkit.vision.face.FaceDetector? = null
+
+    /** 设备屏幕圆角（CSS px 的左上右下两角），底栏据此内缩避开弧线；iOS 之外只有 12+ 拿得到 */
+    private var cornerCache = "0,0"
+
+    companion object {
+        private const val REQUEST_FILE = 1001
+        private const val REQUEST_CAMERA = 1002
+        /* 眼部区域高光占比：超过 3% 认为有镜片反光，低于 1.2% 退出戴镜模式 */
+        private const val GLARE_ON = 0.030f
+        private const val GLARE_OFF = 0.012f
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyWindowBackground()
+        setContentView(R.layout.activity_main)
+        loadHeadCal()
+        loadVolumeTurn()
+        webView = findViewById(R.id.webview)
+
+        /* 4.68 原样：预览容器**是全屏**的（垫在 WebView 底下），
+           校准预览直接用它，不靠搬来搬去改尺寸 */
+        previewPark = FrameLayout(this).apply {
+            addView(androidx.camera.view.PreviewView(this@MainActivity).apply {
+                implementationMode = androidx.camera.view.PreviewView.ImplementationMode.COMPATIBLE
+                scaleType = androidx.camera.view.PreviewView.ScaleType.FILL_CENTER
+                calPreview = this
+            }, FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        (findViewById<ViewGroup>(android.R.id.content)).addView(previewPark, 0,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            allowFileAccess = true
+            allowContentAccess = true
+            @Suppress("DEPRECATION")
+            allowFileAccessFromFileURLs = true
+            @Suppress("DEPRECATION")
+            allowUniversalAccessFromFileURLs = true
+            mediaPlaybackRequiresUserGesture = false
+            cacheMode = WebSettings.LOAD_DEFAULT
+            /* 4.68 原样：明暗由页面自己按 sysdark 处理，禁止 WebView 强制暗化。
+               33+ 用 WebSettings 的官方开关；29~32 用 View 的 forceDark
+               （4.68 的 dex 里这里是 settings.setForceDark，jadx 把接收者推断错了，
+               而 WebSettings 并没有这个方法，故按等价语义写） */
+            if (Build.VERSION.SDK_INT >= 33) {
+                setAlgorithmicDarkeningAllowed(false)
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                /* 29~32 的 View#setForceDark 在 compileSdk 35 里已不可见，反射调用；
+                   4.68 的 dex 里传的就是 0（AUTO），这里保持一致 */
+                try {
+                    View::class.java.getMethod("setForceDark", Int::class.javaPrimitiveType)
+                        .invoke(webView, 0)
+                } catch (_: Throwable) {}
+            }
+        }
+        /* 4.68 原样：窗口背景、WebView 背景、状态栏、导航栏四处同色 */
+        applyWindowBackground()
+        /* 关掉长按：WebView 默认长按会弹文字选中/上下文菜单，读谱时很碍事 */
+        webView.isLongClickable = false
+        webView.setOnLongClickListener { true }
+
+        webView.webViewClient = object : WebViewClient() {
+            /* 页面里的 http(s) 链接（比如 NAS 说明文档）交给系统浏览器打开 */
+            override fun shouldOverrideUrlLoading(view: WebView?, request: android.webkit.WebResourceRequest?): Boolean {
+                val u = request?.url?.toString() ?: return false
+                if (u.startsWith("http://") || u.startsWith("https://")) {
+                    return try {
+                        startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u)))
+                        true
+                    } catch (e: Throwable) { false }
+                }
+                return false
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                webReady = true
+                flushPendingExternal()
+            }
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+            /* 页面里的 JS 报错/console 走这里 —— 排查"某块界面不干活"时，
+               logcat -s WebChrome 能直接看到文件:行号，比盲猜快得多 */
+            override fun onConsoleMessage(m: android.webkit.ConsoleMessage?): Boolean {
+                if (m != null) {
+                    val lvl = if (m.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR) "E" else "D"
+                    android.util.Log.println(
+                        if (lvl == "E") android.util.Log.ERROR else android.util.Log.DEBUG,
+                        "WebChrome", "${m.message()} @${m.sourceId()}:${m.lineNumber()}"
+                    )
+                }
+                return true
+            }
+
+            override fun onShowFileChooser(
+                view: WebView?,
+                callback: ValueCallback<Array<Uri>>?,
+                params: android.webkit.WebChromeClient.FileChooserParams?
+            ): Boolean {
+                filePathCallback?.onReceiveValue(null)
+                filePathCallback = callback
+                return try {
+                    /* 4.68 原实现：显式允许一次选多个文件，标题「选择曲谱」 */
+                    val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                        type = "*/*"
+                        addCategory(Intent.CATEGORY_OPENABLE)
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                    startActivityForResult(Intent.createChooser(intent, "选择曲谱"), REQUEST_FILE)
+                    true
+                } catch (e: Exception) {
+                    filePathCallback = null
+                    false
+                }
+            }
+        }
+
+        /* 人脸线条小窗：不显示摄像头画面，只把关键点连成轮廓。
+           默认隐藏，长按工具栏的眼睛图标调出来，用来看「什么时候识别错了」 */
+        meshPanel = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                cornerRadius = dp(14f).toFloat()
+                setColor(0xB3101014.toInt())
+                setStroke(dp(1f).toInt(), 0x33FFFFFF)
+            }
+            visibility = View.GONE
+            addView(FaceMeshView(this@MainActivity).also { meshView = it },
+                FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        }
+        (findViewById<ViewGroup>(android.R.id.content)).addView(meshPanel,
+            FrameLayout.LayoutParams(dp(126f), dp(98f), android.view.Gravity.BOTTOM or android.view.Gravity.START).apply {
+                leftMargin = dp(12f)
+                bottomMargin = dp(100f)
+            })
+
+        webView.addJavascriptInterface(ShareBridge(), "ScoreStand")
+        webView.loadUrl("file:///android_asset/index.html?sysdark=" + if (isSystemDark()) "1" else "0")
+        handleExternalIntent(intent)
+        hideSystemUI()
+        lifecycleRegistry.currentState = Lifecycle.State.CREATED
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleExternalIntent(intent)
+    }
+
+    /** 其它应用 / 文件管理器把 PDF 递进来（ACTION_VIEW 或 ACTION_SEND） */
+    private fun handleExternalIntent(intent: Intent?) {
+        if (intent == null) return
+        android.util.Log.i("ScoreStand", "external intent: action=" + intent.action + " data=" + intent.data + " type=" + intent.type)
+        val uri: android.net.Uri = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM) as? android.net.Uri
+            }
+            else -> null
+        } ?: return
+        val mime = intent.type ?: contentResolver.getType(uri) ?: "application/pdf"
+        if (mime != "application/pdf") {
+            android.widget.Toast.makeText(this, "目前只支持用「翻个谱」打开 PDF",
+                android.widget.Toast.LENGTH_SHORT).show()
+            return
+        }
+        var name = uri.lastPathSegment?.substringAfterLast('/') ?: "外部曲谱.pdf"
+        try {
+            contentResolver.query(uri, null, null, null, null)?.use { c ->
+                val i = c.getColumnIndex(android.provider.OpenableColumns.DISPLAY_NAME)
+                if (i >= 0 && c.moveToFirst()) c.getString(i)?.let { if (it.isNotBlank()) name = it }
+            }
+        } catch (_: Throwable) {}
+        try {
+            val input = if (uri.scheme == "file") java.io.File(uri.path!!).inputStream()
+                        else contentResolver.openInputStream(uri)
+            val bytes = input?.use { it.readBytes() } ?: return
+            if (bytes.size > 80 * 1024 * 1024) {
+                android.widget.Toast.makeText(this, "文件超过 80MB，请从应用内导入",
+                    android.widget.Toast.LENGTH_LONG).show()
+                return
+            }
+            if (!name.lowercase().endsWith(".pdf")) name += ".pdf"
+            pendingExternal = Triple(name, mime, bytes)
+            android.util.Log.i("ScoreStand", "external read ok: " + name + " " + bytes.size)
+            flushPendingExternal()
+        } catch (e: Throwable) {
+            android.util.Log.w("ScoreStand", "读取外部文件失败", e)
+        }
+    }
+
+    /** 页面就绪后分块送进 WebView —— 一次性传几十 MB 的 base64 会爆内存 */
+    private fun flushPendingExternal() {
+        val p = pendingExternal ?: return
+        if (!webReady || !::webView.isInitialized) return
+        pendingExternal = null
+        val b64 = android.util.Base64.encodeToString(p.third, android.util.Base64.NO_WRAP)
+        val id = "ext" + System.currentTimeMillis()
+        val chunk = 400_000
+        val total = (b64.length + chunk - 1) / chunk
+        android.util.Log.i("ScoreStand", "flush external: bytes=" + p.third.size + " chunks=" + total)
+        webView.post {
+            webView.evaluateJavascript(
+                "window.__extBegin(" + org.json.JSONObject.quote(id) + "," +
+                    org.json.JSONObject.quote(p.first) + "," +
+                    org.json.JSONObject.quote(p.second) + "," + total + ")", null)
+            var off = 0
+            var idx = 0
+            while (off < b64.length) {
+                val end = minOf(off + chunk, b64.length)
+                webView.evaluateJavascript(
+                    "window.__extChunk(" + org.json.JSONObject.quote(id) + "," + idx + "," +
+                        org.json.JSONObject.quote(b64.substring(off, end)) + ")", null)
+                off = end
+                idx++
+            }
+            webView.evaluateJavascript("window.__extEnd(" + org.json.JSONObject.quote(id) + ")", null)
+        }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != REQUEST_FILE) return
+        val cb = filePathCallback
+        filePathCallback = null
+        if (cb == null) return
+        if (resultCode != RESULT_OK || data == null) { cb.onReceiveValue(null); return }
+        /* 允许了多选（EXTRA_ALLOW_MULTIPLE），系统就把结果放在 clipData 里，
+           data.data 是 null。只读 data.data 的话 WebView 会当成「没选文件」，
+           表现就是点了「导入 PDF」、选完文件却毫无反应。 */
+        val uris = ArrayList<Uri>()
+        val clip = data.clipData
+        if (clip != null) {
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i)?.uri?.let { uris.add(it) }
+            }
+        }
+        if (uris.isEmpty()) data.data?.let { uris.add(it) }
+        cb.onReceiveValue(if (uris.isEmpty()) null else uris.toTypedArray())
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != REQUEST_CAMERA) return
+        val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+        if (granted && (winkWanted || pendingCal)) {
+            winkWanted = true
+            startWink()
+            notifyWinkState(if (winkRunning) "on" else "error")
+            if (pendingCal) { pendingCal = false; showCalibration() }
+        } else if (!granted) {
+            winkWanted = false
+            notifyWinkState("denied")
+        }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        lifecycleRegistry.currentState = Lifecycle.State.STARTED
+    }
+
+    override fun onResume() {
+        super.onResume()
+        lifecycleRegistry.currentState = Lifecycle.State.RESUMED
+        applyWindowBackground()
+        if (::webView.isInitialized) webView.post { refreshCorners() }
+        if (::webView.isInitialized) {
+            val arg = if (isSystemDark()) "true" else "false"
+            webView.evaluateJavascript("window.__setSystemDark && window.__setSystemDark($arg)", null)
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        lifecycleRegistry.currentState = Lifecycle.State.STARTED
+        readerActive = false
+    }
+
+    override fun onStop() {
+        super.onStop()
+        lifecycleRegistry.currentState = Lifecycle.State.CREATED
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        stopWink()
+        try { winkExecutor?.shutdown() } catch (e: Exception) {}
+        lifecycleRegistry.currentState = Lifecycle.State.DESTROYED
+    }
+
+    /** 读一次屏幕圆角半径并缓存，再顺手推给页面（页面已加载时立即生效） */
+    private fun refreshCorners() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        try {
+            val insets = window.decorView.rootWindowInsets ?: return
+            val bl = insets.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_LEFT)?.radius ?: 0
+            val br = insets.getRoundedCorner(android.view.RoundedCorner.POSITION_BOTTOM_RIGHT)?.radius ?: 0
+            val d = resources.displayMetrics.density.coerceAtLeast(1f)
+            /* radius 是物理像素，页面用的是 CSS 像素。底栏只需要避开弧线那一小段，
+               取六成足够；上限 40 免得圆角特别大的机器把内容挤太进 */
+            val l = (bl / d * 0.6f).toInt().coerceIn(0, 40)
+            val r = (br / d * 0.6f).toInt().coerceIn(0, 40)
+            cornerCache = "$l,$r"
+            if (::webView.isInitialized) {
+                webView.post {
+                    try {
+                        webView.evaluateJavascript("window.__setCorners && window.__setCorners($l,$r)", null)
+                    } catch (e: Throwable) {}
+                }
+            }
+        } catch (e: Throwable) {}
+    }
+
+    private fun isSystemDark(): Boolean {
+        val mode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        return mode == Configuration.UI_MODE_NIGHT_YES
+    }
+
+    private fun applyWindowBackground() {
+        /* 4.68 原样：深色 #000000 / 浅色 #F2F2F7，window / WebView / 状态栏 / 导航栏四处同色 */
+        val c = if (isSystemDark()) 0xFF000000.toInt() else 0xFFF2F2F7.toInt()
+        window.setBackgroundDrawable(ColorDrawable(c))
+        if (::webView.isInitialized) webView.setBackgroundColor(c)
+        window.statusBarColor = c
+        window.navigationBarColor = c
+    }
+
+    /* 4.68 有这个方法；重建版漏掉了 —— 旋屏/折叠屏切换后窗口底色和页面明暗就不跟着变了 */
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyWindowBackground()
+        /* 相机分析流跟着屏幕转：不更新的话 rotationDegrees 还是旧方向的，
+           竖过来以后人脸在帧里就是歪的（平板摄像头在长边中间尤其明显） */
+        try { winkAnalysis?.targetRotation = displayRotation() } catch (e: Throwable) {}
+        try { blinkEngine?.setOrientation(displayRotation() / 90) } catch (e: Throwable) {}
+        webView.post { refreshCorners() }
+        if (::webView.isInitialized) {
+            val arg = if (isSystemDark()) "true" else "false"
+            webView.evaluateJavascript("window.__setSystemDark && window.__setSystemDark($arg)", null)
+        }
+    }
+
+    /** 网页里的「分享」通过这个桥落到系统分享面板 */
+    inner class ShareBridge {
+        /* ---- 端上文字识别（给扫描件判语言用）----
+           扫描版 PDF 没有文本层，pdf.js 抽不出字。网页把第一页上半部分
+           栅格化成 JPEG 传过来，这里用 ML Kit 离线认一遍，把纯文本回给网页，
+           语言判别仍然在 JS 里做（同一套词表，电子版/扫描版走同一条逻辑）。
+           Chinese 模型同时认汉字和拉丁字母，所以中/英/意/德/法一本就够；
+           韩文、日文要靠各自的模型，这里不做，认不出的归「未识别」。 */
+        private var ocrClient: TextRecognizer? = null
+
+        @JavascriptInterface
+        fun ocrImage(base64: String, reqId: String) {
+            thread {
+                val bmp = try {
+                    val bytes = Base64.decode(base64, Base64.DEFAULT)
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                } catch (e: Exception) {
+                    null
+                }
+                if (bmp == null) { ocrReply(reqId, ""); return@thread }
+                val client = ocrClient ?: TextRecognition
+                    .getClient(ChineseTextRecognizerOptions.Builder().build())
+                    .also { ocrClient = it }
+                try {
+                    client.process(InputImage.fromBitmap(bmp, 0))
+                        .addOnSuccessListener { r ->
+                            // 回「行 + 行高」而不只是整段文字：网页那边靠字号挑标题
+                            val lines = JSONArray()
+                            for (block in r.textBlocks) {
+                                for (line in block.lines) {
+                                    lines.put(
+                                        JSONObject()
+                                            .put("t", line.text)
+                                            .put("h", line.boundingBox?.height() ?: 0)
+                                    )
+                                }
+                            }
+                            ocrReply(reqId, JSONObject().put("lines", lines).toString())
+                            bmp.recycle()
+                        }
+                        .addOnFailureListener { ocrReply(reqId, ""); bmp.recycle() }
+                } catch (e: Exception) {
+                    ocrReply(reqId, "")
+                    bmp.recycle()
+                }
+            }
+        }
+
+        private fun ocrReply(reqId: String, text: String) {
+            val js = "window.__ocrResult && window.__ocrResult(" +
+                JSONObject.quote(reqId) + "," + JSONObject.quote(text) + ")"
+            webView.post { webView.evaluateJavascript(js, null) }
+        }
+
+        @JavascriptInterface
+        fun shareFile(base64: String, fileName: String, mime: String): Boolean {
+            return try {
+                val dir = File(cacheDir, "share")
+                if (!dir.exists()) dir.mkdirs()
+                val safe = fileName.replace(Regex("[\\\\/:*?\"<>|]"), "_").take(90)
+                val file = File(dir, if (safe.isBlank()) "score" else safe)
+                file.writeBytes(Base64.decode(base64, Base64.DEFAULT))
+                val uri = FileProvider.getUriForFile(
+                    this@MainActivity,
+                    "$packageName.fileprovider",
+                    file
+                )
+                val send = Intent(Intent.ACTION_SEND).apply {
+                    type = mime
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                startActivity(Intent.createChooser(send, "分享曲谱"))
+                true
+            } catch (e: Exception) {
+                false
+            }
+        }
+
+        /** 网页告诉我们：现在按音量键该翻页还是该调音量 */
+        @JavascriptInterface
+        fun setReaderActive(on: Boolean) {
+            readerActive = on
+        }
+
+        /** 开/关自动翻页；返回相机是否真的起来了（没权限时返回 false，随后会走权限申请） */
+        @JavascriptInterface
+        fun setWink(on: Boolean): Boolean {
+            winkWanted = on
+            if (!on) { stopWink(); return true }
+            if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA)
+                != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
+                return false
+            }
+            try {
+                if (winkRunning) stopWink()
+                startWink()
+            } catch (e: Throwable) {
+                android.util.Log.w("WinkEng", "setWinkCalibrate failed", e)
+                runOnUiThread { android.widget.Toast.makeText(this@MainActivity, "校准启动失败：" + e.message, android.widget.Toast.LENGTH_LONG).show() }
+            }
+            return winkRunning
+        }
+
+        @JavascriptInterface
+        fun setWinkSwap(swap: Boolean) {
+            winkSwap = swap
+            blinkEngine?.swap = swap
+        }
+
+        /** "blink" = 单眼眨，"head" = 扭头 */
+
+        /** 按需 OCR：网页把当前页渲染成 JPEG 传过来，这里识别并回传每个词的归一化坐标 */
+        @JavascriptInterface
+        fun ocrPage(dataUrl: String, token: String): Boolean {
+            try {
+                val raw = dataUrl.substringAfter(',', dataUrl)
+                val bytes = android.util.Base64.decode(raw, android.util.Base64.DEFAULT)
+                val bmp = android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return false
+                val img = com.google.mlkit.vision.common.InputImage.fromBitmap(bmp, 0)
+                val client = ocrClient ?: TextRecognition
+                    .getClient(ChineseTextRecognizerOptions.Builder().build())
+                    .also { ocrClient = it }
+                client.process(img)
+                    .addOnSuccessListener { res ->
+                        val w = bmp.width.toFloat().coerceAtLeast(1f)
+                        val h = bmp.height.toFloat().coerceAtLeast(1f)
+                        val sb = StringBuilder("[")
+                        for (blk in res.textBlocks) for (ln in blk.lines) for (el in ln.elements) {
+                            val bb = el.boundingBox ?: continue
+                            val t = el.text.replace("\\", "").replace("\"", "")
+                            if (sb.length > 1) sb.append(',')
+                            sb.append("{\"t\":\"").append(t).append("\",\"x\":")
+                                .append(bb.left / w).append(",\"y\":").append(bb.top / h)
+                                .append(",\"w\":").append(bb.width() / w).append(",\"h\":").append(bb.height() / h).append("}")
+                        }
+                        sb.append("]")
+                        val payload = sb.toString()
+                        webView.post {
+                            webView.evaluateJavascript("window.__ocrDone && window.__ocrDone('" + token + "'," + payload + ")", null)
+                        }
+                    }
+                return true
+            } catch (e: Throwable) {
+                return false
+            }
+        }
+
+        @JavascriptInterface
+        fun setVolumeTurn(on: Boolean): Boolean {
+            volumeTurn = on
+            getSharedPreferences("wink_cal", MODE_PRIVATE).edit().putBoolean("volTurn", on).apply()
+            return true
+        }
+
+        @JavascriptInterface
+        fun setWinkMode(mode: String) {
+            val m = if (mode == "head") "head" else "blink"
+            if (m == winkMode) return
+            winkMode = m
+            blinkEngine?.swap = winkSwap
+            if (winkRunning) { stopWink(); startWink() }
+        }
+
+        /** 眨眼灵敏度：自动阈值的倍数（1.0 = 默认，<1 更灵敏，>1 更稳） */
+        @JavascriptInterface
+        fun setBlinkSensitivity(v: Float) {
+            blinkSensitivity = v.coerceIn(0.6f, 1.5f)
+            blinkEngine?.sensitivityScale = blinkSensitivity
+        }
+
+        /** 闭眼要保持多久才算一次有意眨眼 */
+        @JavascriptInterface
+        fun setBlinkHold(ms: Int) {
+            blinkHoldMs = ms.coerceIn(70, 220).toLong()
+            blinkEngine?.holdMs = blinkHoldMs
+        }
+
+        /** 打开 Face ID 式校准（定位 → 睁眼 → 闭眼 → 左 5 次 → 右 5 次），完成后回调 __blinkCalDone(th) */
+        @JavascriptInterface
+        fun calibrateBlink(): Boolean {
+            winkWanted = true
+            winkMode = "blink"
+            if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA)
+                != PackageManager.PERMISSION_GRANTED) {
+                pendingCal = true
+                ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
+                return false
+            }
+            try {
+                if (winkRunning) stopWink()
+                startWink()
+                showCalibration()
+            } catch (e: Throwable) {
+                android.util.Log.w("WinkEng", "calibrateBlink failed", e)
+                runOnUiThread { android.widget.Toast.makeText(this@MainActivity, "校准启动失败：" + e.message, android.widget.Toast.LENGTH_LONG).show() }
+            }
+            return true
+        }
+
+        /** 触发灵敏度 1~5：同时决定「要转多少度」「要甩多快」 */
+        @JavascriptInterface
+        fun setSensitivity(level: Int) {
+            sensLevel = level.coerceIn(1, 5)
+        }
+
+        /** 校准：让相机跑起来，并把每次转头的原始方向报给网页（-1 朝画面左 / +1 朝画面右） */
+        @JavascriptInterface
+        fun setWinkCalibrate(on: Boolean): Boolean {
+            winkCalibrating = on
+            if (!on) {
+                /* 网页那边的 5+5 甩头引导结束时调这里：把实测幅度落成阈值 */
+                finishHeadCal()
+                return true
+            }
+            headCalN = 0; headCalPeakYaw = 0f; headCalPeakSpeed = 0f
+            winkWanted = true
+            if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.CAMERA)
+                != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this@MainActivity, arrayOf(Manifest.permission.CAMERA), REQUEST_CAMERA)
+                return false
+            }
+            startWink()
+            return winkRunning
+        }
+
+
+        /** 眨眼引擎的诊断快照（一行 JSON，供网页导出日志用，不在客户端展示） */
+        @JavascriptInterface
+        fun getWinkDiag(): String {
+            val e = blinkEngine
+            val eng = if (e == null)
+                "{\"sensitivity\":%.3f,\"biasL\":%.3f,\"biasR\":%.3f}"
+                    .format(diagSens, diagBiasL, diagBiasR)
+            else
+                "{\"sensitivity\":%.3f,\"biasL\":%.3f,\"biasR\":%.3f,\"holdMs\":%d,\"calibrating\":%b,\"lastError\":\"%s\"}"
+                    .format(e.sensitivity, e.biasL, e.biasR, e.holdMs, e.calibrating, e.lastError ?: "")
+            return "{\"mode\":\"$winkMode\",\"winkRunning\":$winkRunning,\"engine\":$eng}"
+        }
+
+        /** 线条人脸小窗开关（长按工具栏眼睛图标） */
+        @JavascriptInterface
+        fun setMesh(on: Boolean) {
+            runOnUiThread {
+                meshPanel?.visibility = if (on) View.VISIBLE else View.GONE
+                if (!on) meshView?.update(emptyList(), 640, 480)
+            }
+        }
+
+        /** 底栏要按设备圆角内缩：页面初始化时问一次（返回 "左,右"，单位 CSS px） */
+        @JavascriptInterface
+        fun corners(): String = cornerCache
+
+        @JavascriptInterface
+        fun openUrl(url: String): Boolean {
+            return try {
+                val u = url.trim()
+                if (!u.startsWith("https://") && !u.startsWith("http://")) return false
+                startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u)))
+                true
+            } catch (e: Throwable) { false }
+        }
+
+        @JavascriptInterface
+        fun copyText(text: String): Boolean {
+            return try {
+                val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("曲谱名称", text))
+                true
+            } catch (e: Exception) {
+                false
+            }
+        }
+
+
+    }
+
+    /* ---------------- 眨眼翻页 ----------------
+       CameraX 取前置摄像头，ML Kit 每帧给出左右眼各自的「睁开概率」。
+       判据必须是「一眼闭 + 另一眼睁开」，双眼同闭是自然眨眼，直接忽略 ——
+       人在看谱时平均几秒就眨一次，双眼采信的方案没法用。 */
+
+    /* ---------------- 眨眼 / 扭头翻页（共用 MediaPipe 引擎） ---------------- */
+
+    private fun onTrackDebug(y: Float, pitch: Float, roll: Float, reason: String) {
+        if (!winkWanted) return
+        val f = { v: Float -> String.format(java.util.Locale.US, "%.1f", v) }
+        webView.post {
+            webView.evaluateJavascript(
+                "window.__winkDebug && window.__winkDebug(" +
+                    f(y) + "," + f(pitch) + "," + f(roll) + ",'" + reason + "')", null
+            )
+        }
+    }
+
+    private fun onTrigger(side: Int, yawAbs: Float = 0f, speed: Float = 0f) {
+        if (!winkRunning) return
+        if (winkCalibrating) {
+            /* 顺手把本人的转头幅度记下来，校准结束时换算成阈值 */
+            headCalN++
+            if (yawAbs > headCalPeakYaw) headCalPeakYaw = yawAbs
+            if (speed > headCalPeakSpeed) headCalPeakSpeed = speed
+        }
+        val js = if (winkCalibrating) {
+            "window.__calHit && window.__calHit($side)"
+        } else {
+            if (!winkWanted) return
+            val dir = if (winkSwap) -side else side
+            "window.__winkTurn && window.__winkTurn($dir)"
+        }
+        webView.post { webView.evaluateJavascript(js, null) }
+    }
+
+    /* ---------------- 扭头校准 ---------------- */
+    private var headCalYaw = 0f          // 校准得到的 yaw 阈值（度）
+    private var headCalSpeed = 0f        // 校准得到的角速度阈值（度/秒）
+    private var headCalPeakYaw = 0f
+    private var headCalPeakSpeed = 0f
+    private var headCalN = 0
+
+    private fun headPrefs() = getSharedPreferences("head_cal", MODE_PRIVATE)
+
+    private fun loadHeadCal() {
+        val p = headPrefs()
+        headCalYaw = p.getFloat("yaw", 0f)
+        headCalSpeed = p.getFloat("speed", 0f)
+    }
+
+    private fun saveHeadCal() {
+        headPrefs().edit().putFloat("yaw", headCalYaw).putFloat("speed", headCalSpeed).apply()
+    }
+
+    /** 校准过就用校准值，否则退回 1~5 档估算 */
+    private fun yawThNow(): Float =
+        if (headCalYaw > 0f) headCalYaw
+        else when (sensLevel) { 1 -> 24f; 2 -> 21f; 3 -> 18f; 4 -> 15f; else -> 12f }
+
+    private fun speedThNow(): Float =
+        if (headCalSpeed > 0f) headCalSpeed
+        else when (sensLevel) { 1 -> 150f; 2 -> 120f; 3 -> 90f; 4 -> 65f; else -> 45f }
+
+    /** 甩头 5+5 之后落定阈值：取实测峰值的 60% / 55%，并夹在合理范围 */
+    private fun finishHeadCal() {
+        if (headCalN >= 6 && headCalPeakYaw > 8f) {
+            headCalYaw = (headCalPeakYaw * 0.60f).coerceIn(12f, 40f)
+            headCalSpeed = (headCalPeakSpeed * 0.55f).coerceIn(40f, 200f)
+            saveHeadCal()
+            android.util.Log.d("WinkEng", "headCal yaw=${headCalYaw} speed=${headCalSpeed} peak=${headCalPeakYaw}/${headCalPeakSpeed}")
+        }
+        headCalN = 0; headCalPeakYaw = 0f; headCalPeakSpeed = 0f
+    }
+
+
+    private fun notifyWinkState(state: String) {
+        if (!::webView.isInitialized) return
+        webView.post {
+            webView.evaluateJavascript("window.__winkState && window.__winkState('$state')", null)
+        }
+    }
+
+    private fun dp(v: Float) = (v * resources.displayMetrics.density).toInt()
+
+    private fun navBarInset(): Int {
+        return try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                window.decorView.rootWindowInsets
+                    .getInsets(WindowInsets.Type.navigationBars()).bottom
+            } else {
+                @Suppress("DEPRECATION")
+                window.decorView.rootWindowInsets.stableInsetBottom
+            }
+        } catch (e: Throwable) { 0 }
+    }
+
+    private fun startWink() {
+        if (winkRunning) return
+        winkRunning = true
+        val future = ProcessCameraProvider.getInstance(this)
+        future.addListener({
+            try {
+                val provider = future.get()
+                winkProvider = provider
+                val executor = winkExecutor ?: Executors.newSingleThreadExecutor().also { winkExecutor = it }
+                val analysis = ImageAnalysis.Builder()
+                    .setResolutionSelector(
+                        ResolutionSelector.Builder()
+                            .setResolutionStrategy(
+                                ResolutionStrategy(
+                                    Size(640, 480),
+                                    ResolutionStrategy.FALLBACK_RULE_CLOSEST_LOWER_THEN_HIGHER
+                                )
+                            )
+                            .build()
+                    )
+                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                    /* 两点提速（实测把 5fps 拉到 20fps 量级）：
+                       1) RGBA_8888 输出：让 CameraX 在 native 层做完 YUV→RGB，
+                          否则 proxy.toBitmap() 要在 Kotlin 里逐像素转换，是最大的开销；
+                       2) 输出已旋正：省掉自己 new Matrix + createBitmap 的全图拷贝。
+                       帧率直接决定能抓到多快的 wink —— 5fps 时 110ms 的门槛等于"1 帧"。 */
+                    .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
+                    .setOutputImageRotationEnabled(true)
+                    .setTargetRotation(displayRotation())
+                    .build()
+                winkAnalysis = analysis
+                val engine = blinkEngine ?: BlinkEngine(this).also { blinkEngine = it }
+                engine.sensitivityScale = blinkSensitivity
+                engine.holdMs = blinkHoldMs
+                engine.swap = winkSwap
+                engine.onCalStage = { stage, progress, count -> onCalStage(stage, progress, count) }
+                engine.onLandmarks = { lm, w, h ->
+                    runOnUiThread {
+                        calGuide?.set(lm, w, h)
+                        meshView?.update(lm, w, h)
+                    }
+                }
+                engine.onEar = { cL, cR ->
+                    runOnUiThread { meshView?.setEar(cL, cR) }
+                }
+                /* 视线零点按显示方向分槽：旋屏后自动换槽，不会因为方向变了就判成"没看屏幕" */
+                engine.setOrientation(displayRotation() / 90)
+                engine.onCalDone = { th -> onCalDone(th) }
+                if (winkMode != "head") {
+                    engine.onFire = { dir -> onBlinkTrigger(dir) }
+                    engine.onHeadPose = null
+                } else {
+                    /* 4.68 原样：扭头模式不吃 MediaPipe 的头部角度，走 ML Kit TurnAnalyzer */
+                    engine.onFire = null
+                    engine.onHeadPose = null
+                }
+                if (!engine.start()) {
+                    winkRunning = false
+                    val why = engine.lastError ?: "模型加载失败"
+                    runOnUiThread { calStatus?.text = "引擎错误：$why" }
+                    notifyWinkState("error")
+                    return@addListener
+                }
+                runOnUiThread { calStatus?.text = "引擎就绪" }
+                if (winkMode != "head") {
+                    analysis.setAnalyzer(executor) { proxy -> blinkAnalyze(engine, proxy) }
+                } else {
+                    val det = winkDetector ?: buildDetector().also { winkDetector = it }
+                    analysis.setAnalyzer(executor, TurnAnalyzer(
+                        det,
+                        { yawThNow() },
+                        { speedThNow() },
+                        { y, p, r, why -> onTrackDebug(y, p, r, why) },
+                        { side, yawAbs, spd -> onTrigger(side, yawAbs, spd) }
+                    ))
+                }
+                provider.unbindAll()
+                /* 只绑分析，不绑 Preview：界面上不再出现摄像头画面，
+                   人脸一律用线条画（显示/隐私/「看清什么时候认错」都更好） */
+                winkCamera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_FRONT_CAMERA, analysis)
+                /* 引擎到这里才算真正就绪：如果用户是从「眨眼校准」进来的，
+                   现在才推进校准阶段（否则第一次进入会卡在"正在启动相机"）。 */
+                if (calRequested) {
+                    calRequested = false
+                    engine.beginCalibration()
+                }
+                applyExposure()
+            } catch (e: Exception) {
+                winkRunning = false
+                notifyWinkState("error")
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun stopWink() {
+        winkRunning = false
+        try { winkProvider?.unbindAll() } catch (e: Exception) {}
+        blinkEngine?.stop()
+        blinkEngine = null
+        hideCalibration()
+    }
+
+    private var blinkLastFrameAt = 0L
+    private var blinkFrameNo = 0
+
+    private fun blinkAnalyze(engine: BlinkEngine, proxy: ImageProxy) {
+        val now = System.currentTimeMillis()
+        if (now - blinkLastFrameAt < 45) { proxy.close(); return }
+        blinkLastFrameAt = now
+        val t0 = System.nanoTime()
+        try {
+            val raw = proxy.toBitmap()
+            val t1 = System.nanoTime()
+            val rot = proxy.imageInfo.rotationDegrees
+            val bmp = if (rot == 0) raw else {
+                val m = android.graphics.Matrix().apply { postRotate(rot.toFloat()) }
+                android.graphics.Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, m, true)
+            }
+            blinkFrameNo++
+            if (blinkFrameNo % 10 == 0) {
+                android.util.Log.d("WinkEng", String.format(java.util.Locale.US,
+                    "frame fmt=%d rot=%d src=%dx%d conv=%dms total=%dms",
+                    proxy.format, rot, raw.width, raw.height,
+                    (t1 - t0) / 1000000, (System.nanoTime() - t0) / 1000000))
+            }
+            /* 眼镜反光：先量眼部高光占比。超阈值就修补，并进入「戴镜模式」——
+               该模式下虹膜视线降权（镜片确实挡住了眼睛），判据交给全脸模板与头姿 */
+            val ratio = Glare.ratio(bmp)
+            if (ratio > GLARE_ON) {
+                glassesFrames++
+                if (!glassesMode && glassesFrames >= 3) {
+                    glassesMode = true
+                    runOnUiThread { applyExposure() }
+                }
+            } else if (ratio < GLARE_OFF) {
+                glassesFrames = 0
+                if (glassesMode) {
+                    glassesMode = false
+                    runOnUiThread { applyExposure() }
+                }
+            }
+            /* 不再对眼部做高光修补：那会把唯一有用的几像素眼睑细节糊掉，等于先把信号弄坏再送模型。
+               曝光补偿（applyExposure）保留 —— 它是在源头少爆一点，不破坏图像。 */
+            engine.glareMode = glassesMode
+            /* CameraX 的时间戳是纳秒，MediaPipe 要毫秒 */
+            engine.detect(bmp, proxy.imageInfo.timestamp / 1_000_000)
+        } catch (_: Throwable) {
+        } finally {
+            try { proxy.close() } catch (_: Throwable) {}
+        }
+    }
+
+    private fun onBlinkTrigger(dir: Int) {
+        if (!winkRunning) return
+        if (blinkEngine?.calibrating == true) return
+        if (!winkWanted) return
+        /* 方向对调已经在 engine.swap 里做过了，这里不能再取反 ——
+           两边各反一次等于没反，「方向对调」开关会完全失效。 */
+        webView.post { webView.evaluateJavascript("window.__winkTurn && window.__winkTurn($dir)", null) }
+    }
+
+    private fun showCalibration() {
+        runOnUiThread {
+            if (calView == null) {
+                val root = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
+                /* 不再把相机预览搬进来（已不显示画面），只留黑色背景 + 线条人脸 */
+                calGuide = CalGuideView()
+                root.addView(calGuide, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
+                fun rounded(color: Int, radiusDp: Float): GradientDrawable =
+                    GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(radiusDp).toFloat()
+                        setColor(color)
+                    }
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(22f), dp(20f), dp(22f), dp(18f))
+                    background = rounded(0xFF1B1D22.toInt(), 22f)
+                }
+                calTitle = android.widget.TextView(this).apply {
+                    setTextColor(0xFFFFFFFF.toInt())
+                    textSize = 18f
+                    gravity = android.view.Gravity.CENTER
+                }
+                val sub = android.widget.TextView(this).apply {
+                    setTextColor(0xFF9AA3B2.toInt())
+                    textSize = 13.5f
+                    gravity = android.view.Gravity.CENTER
+                    setPadding(0, dp(8f), 0, dp(12f))
+                }
+                val bar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    max = 1000
+                    progressTintList = android.content.res.ColorStateList.valueOf(0xFF0A84FF.toInt())
+                    progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0xFF2A2D34.toInt())
+                }
+                val go = android.widget.Button(this).apply {
+                    text = "继续"
+                    textSize = 16f
+                    setTextColor(0xFFFFFFFF.toInt())
+                    background = rounded(0xFF0A84FF.toInt(), 12f)
+                    setPadding(dp(18f), 0, dp(18f), 0)
+                    minimumHeight = dp(48f)
+                    setOnClickListener {
+                        /* 不要再在这里 isEnabled=false：confirmStage() 会同步触发下一阶段并
+                           重新启用按钮，紧接着再禁用就会让按钮"看着亮、点不动"。 */
+                        blinkEngine?.confirmStage()
+                    }
+                }
+                val cancel = android.widget.Button(this).apply {
+                    text = "取消"
+                    textSize = 14f
+                    setTextColor(0xFF9AA3B2.toInt())
+                    background = rounded(0xFF2A2D34.toInt(), 12f)
+                    minimumHeight = dp(44f)
+                    setOnClickListener {
+                        blinkEngine?.cancelCalibration()
+                        hideCalibration()
+                        winkWanted = false
+                        stopWink()
+                    }
+                }
+                calSub = sub
+                calBar = bar
+                calGo = go
+                calStatus = TextView(this).apply {
+                    setTextColor(0xFF7F8A99.toInt()); textSize = 11f; text = ""
+                    gravity = android.view.Gravity.CENTER
+                    setPadding(0, dp(10f), 0, dp(2f))
+                }
+                card.addView(calTitle)
+                card.addView(sub)
+                card.addView(bar)
+                card.addView(calStatus)
+                card.addView(go, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(48f)
+                ).apply { topMargin = dp(10f) })
+                card.addView(cancel, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(44f)
+                ).apply { topMargin = dp(6f) })
+                val lp = FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT,
+                    android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL
+                )
+                lp.leftMargin = dp(16f); lp.rightMargin = dp(16f)
+                lp.bottomMargin = dp(24f) + navBarInset()
+                root.addView(card, lp)
+                calView = root
+                (findViewById<ViewGroup>(android.R.id.content)).addView(root, FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
+                ))
+            }
+            calView?.visibility = View.VISIBLE
+            /* 别再写"保持不动，会自动开始"——那是 4.68 旧流程的残留，自动开始早被删了，
+               现在是必须点「开始」。第一次进入时相机还没起来（引擎是异步创建的），
+               阶段推送会落在空引擎上，所以才出现"只显示一句话、没有按钮"的死页。
+               改成：引擎就绪前先显示"正在启动相机"，就绪后再推阶段 10。 */
+            calSub?.text = "正在启动相机…"
+            calBar?.progress = 0
+            calGo?.visibility = View.GONE
+            calRequested = true
+            if (!winkRunning) startWink()
+            blinkEngine?.let {
+                calRequested = false
+                it.beginCalibration()
+            }
+        }
+    }
+
+    private fun hideCalibration() {
+        runOnUiThread {
+            calView?.visibility = View.GONE
+        }
+    }
+
+    private fun onCalStage(stage: Int, progress: Float, count: Int) {
+        runOnUiThread {
+            if (calView == null) return@runOnUiThread
+            val subTv = calSub ?: return@runOnUiThread
+            val pv = calBar ?: return@runOnUiThread
+            val btn = calGo ?: return@runOnUiThread
+            btn.isEnabled = true
+            calGuide?.progress = progress
+            calGuide?.ok = stage != 10 || progress > 0f
+            when (stage) {
+                10 -> { calTitle?.text = "把脸放进圆圈里"; subTv.text = "检测到人脸就可以开始"; pv.progress = 0; btn.visibility = View.VISIBLE; btn.text = "开始" }
+                20 -> { calTitle?.text = "保持睁眼"; subTv.text = "点下面的按钮开始（3 秒）"; btn.visibility = View.VISIBLE; btn.text = "继续（准备好了）" }
+                21 -> { calTitle?.text = "保持睁眼"; subTv.text = "别眨眼…"; pv.progress = (progress * 1000).toInt(); btn.visibility = View.GONE }
+                30 -> { calTitle?.text = "请闭上双眼"; subTv.text = "闭好之后再点按钮"; btn.visibility = View.VISIBLE; btn.text = "继续（已闭眼）" }
+                31 -> { calTitle?.text = "保持闭眼"; subTv.text = "3 秒…"; pv.progress = (progress * 1000).toInt(); btn.visibility = View.GONE }
+                40 -> { calTitle?.text = "单眨左眼 1 次"; subTv.text = "共 5 次，点按钮开始"; btn.visibility = View.VISIBLE; btn.text = "继续（开始左眼）"; pv.progress = 0 }
+                41 -> { calTitle?.text = "单眨左眼"; subTv.text = "已识别 $count / 5"; pv.progress = (progress * 1000).toInt(); btn.visibility = View.GONE }
+                50 -> { calTitle?.text = "单眨右眼 1 次"; subTv.text = "共 5 次，点按钮开始"; btn.visibility = View.VISIBLE; btn.text = "继续（开始右眼）"; pv.progress = 0 }
+                51 -> { calTitle?.text = "单眨右眼"; subTv.text = "已识别 $count / 5"; pv.progress = (progress * 1000).toInt(); btn.visibility = View.GONE }
+            }
+        }
+    }
+
+    private fun onCalDone(th: Float) {
+        diagSens = th
+        diagBiasL = blinkEngine?.biasL ?: 1f
+        diagBiasR = blinkEngine?.biasR ?: 1f
+        hideCalibration()
+        webView.post {
+            webView.evaluateJavascript("window.__blinkCalDone && window.__blinkCalDone($th)", null)
+        }
+    }
+
+    /** 校准引导层：Face ID 式固定圆圈 + 五官关键点 + 进度环 */
+    /* ---------------- 只用线条画的人脸 ----------------
+       MediaPipe 的 468 个点里挑出轮廓链：脸廓、眉、眼、鼻、唇、耳。
+       不显示摄像头画面，只把这些点连成线 —— 既能看清「什么时候认错了」，
+       也不必把镜头内容渲染到屏幕上。 */
+    private val FACE_CHAINS: Array<IntArray> = arrayOf(
+        intArrayOf(10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378,
+            400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109, 10),
+        intArrayOf(70, 63, 105, 66, 107, 55, 65, 52, 53, 46),
+        intArrayOf(300, 293, 334, 296, 336, 285, 295, 282, 283, 276),
+        intArrayOf(33, 160, 158, 133, 153, 144, 33),
+        intArrayOf(362, 385, 387, 263, 373, 380, 362),
+        intArrayOf(168, 6, 197, 195, 5, 4, 1, 2, 98, 327, 168),
+        intArrayOf(98, 327, 294, 278, 344, 440, 275, 4, 45, 220, 115, 48, 64, 98),
+        intArrayOf(61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291, 409, 270, 269, 267, 0, 37, 39, 40, 185, 61),
+        intArrayOf(78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308, 415, 310, 311, 312, 13, 82, 81, 80, 191, 78),
+        intArrayOf(132, 58, 172, 136, 150, 149, 176, 148, 152),
+        intArrayOf(361, 288, 397, 365, 379, 378, 400, 377, 152)
+    )
+
+    private fun drawFaceWire(
+        canvas: Canvas,
+        lm: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>,
+        mx: (Float) -> Float,
+        my: (Float) -> Float,
+        paint: Paint
+    ) {
+        for (ids in FACE_CHAINS) {
+            val path = android.graphics.Path()
+            var started = false
+            for (id in ids) {
+                if (id < 0 || id >= lm.size) continue
+                val x = mx(lm[id].x())
+                val y = my(lm[id].y())
+                if (!started) { path.moveTo(x, y); started = true } else path.lineTo(x, y)
+            }
+            if (started) canvas.drawPath(path, paint)
+        }
+    }
+
+    /** 虹膜（瞳孔）圈：468~477 是虹膜点，模型不给就跳过。圈心跟着瞳孔走，即实时视线方向 */
+    private fun drawIris(
+        canvas: Canvas,
+        lm: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>,
+        mx: (Float) -> Float,
+        my: (Float) -> Float,
+        paint: Paint
+    ) {
+        if (lm.size < 478) return
+        fun circle(center: Int, from: Int, to: Int, cA: Int, cB: Int) {
+            if (center >= lm.size || to >= lm.size || cA >= lm.size || cB >= lm.size) return
+            val cx0 = mx(lm[center].x())
+            val cy0 = my(lm[center].y())
+            var r = 1f
+            for (i in from..to) {
+                val dx = mx(lm[i].x()) - cx0
+                val dy = my(lm[i].y()) - cy0
+                r = maxOf(r, hypot(dx.toDouble(), dy.toDouble()).toFloat())
+            }
+            /* 眼宽做上限：虹膜点缺失/偏移时不会画出一个套住整只眼的大圈，
+               始终收在蓝色眼轮廓里面 */
+            val ew = hypot(
+                (mx(lm[cA].x()) - mx(lm[cB].x())).toDouble(),
+                (my(lm[cA].y()) - my(lm[cB].y())).toDouble()
+            ).toFloat()
+            if (ew > 1f) r = minOf(r, ew * 0.26f).coerceAtLeast(ew * 0.10f)
+            canvas.drawCircle(cx0, cy0, r, paint)
+        }
+        circle(468, 469, 472, 33, 133)
+        circle(473, 474, 477, 362, 263)
+    }
+
+    /** 角落里的线条人脸小窗：平时隐藏，长按眼睛图标召出 */
+    inner class FaceMeshView(context: android.content.Context) : View(context) {
+        private var lm: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark> = emptyList()
+        private var iw = 640
+        private var ih = 480
+        private val wire = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0xFF6FD3FF.toInt()
+        }
+        private val idle = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0x55FFFFFF
+        }
+        private val iris = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0xFFFFD166.toInt()
+        }
+        private val txt = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = 0xFFB6E3FF.toInt()
+            textSize = 11f * resources.displayMetrics.density
+        }
+        private var confText = ""
+
+        /** 置信度与最像的一侧（L/R），打在左上角，方便看什么时候认错 */
+        private var earText = ""
+
+        fun setConf(conf: Float, side: Int) {
+            confText = (if (side < 0) "L " else "R ") + String.format("%.2f", conf)
+            invalidate()
+        }
+
+        /** 左右眼闭合度：静息应都接近 0；单眨时才有一侧冲上去 */
+        fun setEar(cL: Float, cR: Float) {
+            earText = String.format("cL %.2f  cR %.2f", cL, cR)
+            invalidate()
+        }
+
+        fun update(list: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>, w: Int, h: Int) {
+            lm = list
+            if (w > 0) iw = w
+            if (h > 0) ih = h
+            invalidate()
+        }
+
+        private fun fdp(v: Float) = v * resources.displayMetrics.density
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat()
+            val h = height.toFloat()
+            if (w <= 0f || h <= 0f) return
+            if (lm.isEmpty()) {
+                idle.strokeWidth = fdp(1f)
+                canvas.drawRect(fdp(6f), fdp(6f), w - fdp(6f), h - fdp(6f), idle)
+                return
+            }
+            val scale = maxOf(w / iw, h / ih)
+            val dw = iw * scale
+            val dh = ih * scale
+            val ox = (w - dw) / 2f
+            val oy = (h - dh) / 2f
+            wire.strokeWidth = fdp(1.5f)
+            drawFaceWire(canvas, lm,
+                { nx -> ox + (1f - nx) * dw },
+                { ny -> oy + ny * dh }, wire)
+            iris.strokeWidth = fdp(1.6f)
+            drawIris(canvas, lm,
+                { nx -> ox + (1f - nx) * dw },
+                { ny -> oy + ny * dh }, iris)
+            if (confText.isNotEmpty()) canvas.drawText(confText, fdp(8f), fdp(16f), txt)
+            if (earText.isNotEmpty()) canvas.drawText(earText, fdp(8f), fdp(30f), txt)
+        }
+    }
+
+    inner class CalGuideView : View(this) {
+        var progress = 0f
+            set(v) { field = v.coerceIn(0f, 1f); invalidate() }
+        var ok = false
+            set(v) { field = v; invalidate() }
+        private var lm: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark> = emptyList()
+        private var iw = 640
+        private var ih = 480
+        private val dim = Paint().apply { color = 0xB3000000.toInt() }
+        private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+        private val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeCap = Paint.Cap.ROUND
+            color = 0xFF35C759.toInt()
+        }
+        private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0xFF7FB2FF.toInt()
+        }
+        private val dot = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFF7FB2FF.toInt() }
+        private val irisPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            color = 0xFFFFD166.toInt()
+        }
+
+        fun set(list: List<com.google.mediapipe.tasks.components.containers.NormalizedLandmark>, w: Int, h: Int) {
+            lm = list; iw = w; ih = h; invalidate()
+        }
+        private fun dpf(v: Float) = v * resources.displayMetrics.density
+        private fun mapX(nx: Float): Float {
+            if (iw <= 0 || ih <= 0 || width == 0 || height == 0) return nx * width
+            val scale = maxOf(width.toFloat() / iw, height.toFloat() / ih)
+            val dw = iw * scale
+            return (width - dw) / 2f + (1f - nx) * dw
+        }
+        private fun mapY(ny: Float): Float {
+            if (iw <= 0 || ih <= 0 || width == 0 || height == 0) return ny * height
+            val scale = maxOf(width.toFloat() / iw, height.toFloat() / ih)
+            val dh = ih * scale
+            return (height - dh) / 2f + ny * dh
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val w = width.toFloat(); val h = height.toFloat()
+            /* 圆圈只是**视觉引导**，不参与判定（判定看 yaw/pitch/贴边/形状一致性）。
+               0.33 在 1168 宽的屏上直径只有 770px，脸稍大就顶出圆圈，容易让人以为没对准，
+               所以放大到 0.42。 */
+            val r = minOf(w, h) * 0.42f
+            val cx = w / 2f; val cy = h * 0.42f
+            canvas.saveLayer(0f, 0f, w, h, null)
+            canvas.drawRect(0f, 0f, w, h, dim)
+            dim.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
+            canvas.drawCircle(cx, cy, r, dim)
+            dim.xfermode = null
+            canvas.restore()
+            ring.strokeWidth = dpf(2.5f)
+            ring.color = if (ok) 0xFF35C759.toInt() else 0xAAFFFFFF.toInt()
+            canvas.drawCircle(cx, cy, r, ring)
+            if (progress > 0f) {
+                arc.strokeWidth = dpf(6f)
+                canvas.drawArc(cx - r, cy - r, cx + r, cy + r, -90f, 360f * progress, false, arc)
+            }
+            if (lm.isEmpty()) return
+            /* 校准界面也是纯线条：脸廓/眉/眼/鼻/唇/耳 */
+            line.strokeWidth = dpf(1.8f)
+            drawFaceWire(canvas, lm, ::mapX, ::mapY, line)
+            irisPaint.strokeWidth = dpf(2f)
+            drawIris(canvas, lm, ::mapX, ::mapY, irisPaint)
+            val tip = lm[4]
+            canvas.drawCircle(mapX(tip.x()), mapY(tip.y()), dpf(3f), dot)
+        }
+    }
+
+    /** 扭头翻页：用 MediaPipe 关键点算出的 yaw/pitch/roll 复刻原来的甩头判定 */
+    /** 当前显示方向（Surface.ROTATION_*）：相机帧要按它纠偏 */
+    private fun displayRotation(): Int =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            display?.rotation ?: android.view.Surface.ROTATION_0
+        } else {
+            @Suppress("DEPRECATION")
+            windowManager.defaultDisplay.rotation
+        }
+
+    /* ---------------- 扭头翻页：4.68 原方案（ML Kit 人脸 + 欧拉角） ----------------
+       反编译 4.68 的 dex 后逐行还原：阈值、防守逻辑、上报节奏都跟当年一致。
+       参数集中在 headOn() / headSpeedMin()，灵敏度不顺手只调这两个。 */
+
+    private fun buildDetector(): com.google.mlkit.vision.face.FaceDetector =
+        com.google.mlkit.vision.face.FaceDetection.getClient(
+            com.google.mlkit.vision.face.FaceDetectorOptions.Builder()
+                .setPerformanceMode(com.google.mlkit.vision.face.FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                .setClassificationMode(com.google.mlkit.vision.face.FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+                .setLandmarkMode(com.google.mlkit.vision.face.FaceDetectorOptions.LANDMARK_MODE_ALL)
+                .setMinFaceSize(0.12f)
+                .build()
+        )
+
+    private class TurnAnalyzer(
+        private val detector: com.google.mlkit.vision.face.FaceDetector,
+        private val yawTh: () -> Float,
+        private val speedTh: () -> Float,
+        private val debug: (Float, Float, Float, String) -> Unit,
+        /** (方向, |yaw|, 角速度)：校准时要靠后两个量定阈值 */
+        private val fire: (Int, Float, Float) -> Unit
+    ) : ImageAnalysis.Analyzer {
+
+        private var lastAt = 0L
+        private var lastDebugAt = 0L
+        private var prevY = 0f
+        private var prevT = 0L
+        private var hasPrev = false
+        private var speed = 0f
+        private var side = 0
+        private var sideAt = 0L
+        private var sideSpeed = 0f
+        private var armed = true
+        private var lastFireAt = 0L
+
+        companion object {
+            private const val PITCH_MAX = 22f
+            private const val ROLL_MAX = 25f
+            private const val OFF = 8f
+            private const val HOLD = 120L
+            private const val COOLDOWN = 700L
+            private const val SPEED_TRACK = 300L
+        }
+
+        /** 阈值由外部提供：校准过就用校准值，否则退回 1~5 档估算 */
+        private fun headOn(): Float = yawTh()
+
+        private fun headSpeedMin(): Float = speedTh()
+
+        override fun analyze(image: ImageProxy) {
+            val now = System.currentTimeMillis()
+            if (now - lastAt < 45) { image.close(); return }
+            lastAt = now
+            val media = image.image ?: run { image.close(); return }
+            val w = image.width
+            val h = image.height
+            val input = InputImage.fromMediaImage(media, image.imageInfo.rotationDegrees)
+            detector.process(input)
+                .addOnSuccessListener { faces ->
+                    val f = pickFace(faces, w, h)
+                    val t = System.currentTimeMillis()
+                    if (f == null) {
+                        side = 0; sideAt = 0L; sideSpeed = 0f
+                        armed = true; hasPrev = false; speed = 0f
+                        report(t, 0f, 0f, 0f, "没看到脸")
+                    } else {
+                        onFrame(f, t)
+                    }
+                }
+                .addOnCompleteListener { image.close() }
+        }
+
+        private fun onFrame(face: com.google.mlkit.vision.face.Face, t: Long) {
+            val y = face.headEulerAngleY
+            val x = face.headEulerAngleX
+            val r = face.headEulerAngleZ
+            val ay = abs(y)
+            if (hasPrev) {
+                speed = speed * 0.55f + (abs(y - prevY) / maxOf(t - prevT, 1L)) * 1000f * 0.45f
+            }
+            prevY = y; prevT = t; hasPrev = true
+
+            if (abs(x) >= PITCH_MAX || abs(r) >= ROLL_MAX) {
+                side = 0; sideAt = 0L; sideSpeed = 0f; armed = true
+                report(t, y, x, r, "没在看屏幕"); return
+            }
+            val on = headOn()
+            if (!armed && ay < OFF) armed = true
+            if (ay < on) {
+                side = 0; sideAt = 0L; sideSpeed = 0f
+                report(t, y, x, r, if (!armed) "回中才可再触发" else ""); return
+            }
+            val s = if (y > 0f) -1 else 1
+            if (s != side) {
+                side = s; sideAt = t; sideSpeed = speed
+                report(t, y, x, r, "刚转过来"); return
+            }
+            if (t - sideAt < SPEED_TRACK) sideSpeed = maxOf(sideSpeed, speed)
+            val why = when {
+                !armed -> "回中才可再触发"
+                sideSpeed < headSpeedMin() -> "太慢了，甩一下"
+                t - sideAt < HOLD -> "保持一下"
+                t - lastFireAt < COOLDOWN -> "冷却中"
+                else -> {
+                    lastFireAt = t; armed = false; fire(s, abs(y), sideSpeed); "可触发"
+                }
+            }
+            report(t, y, x, r, why)
+        }
+
+        private fun report(t: Long, a: Float, b: Float, c: Float, why: String) {
+            if (t - lastDebugAt < 200) return
+            lastDebugAt = t
+            debug(a, b, c, why)
+        }
+
+        private fun pickFace(
+            faces: List<com.google.mlkit.vision.face.Face>, w: Int, h: Int
+        ): com.google.mlkit.vision.face.Face? {
+            if (faces.isEmpty()) return null
+            val total = w.toFloat() * h
+            fun area(f: com.google.mlkit.vision.face.Face) =
+                f.boundingBox.width().toFloat() * f.boundingBox.height()
+            /* 先去掉太小的（<3% 画面），再去掉比最大脸小太多的（<60%），
+               剩下来的取离画面中心最近的 —— 屏幕反光里的小脸不会抢走控制权 */
+            var pool = faces.filter { area(it) >= 0.03f * total }
+            if (pool.isEmpty()) pool = faces
+            val maxA = pool.maxOf { area(it) }
+            pool = pool.filter { area(it) >= 0.6f * maxA }
+            val cx = w / 2f
+            val cy = h / 2f
+            return pool.minByOrNull {
+                hypot(
+                    it.boundingBox.exactCenterX() - cx,
+                    it.boundingBox.exactCenterY() - cy
+                )
+            }
+        }
+    }
+
+
+    /* 音量键翻页：演奏时双手在乐器上，这是最省事的一对翻页键。
+       只在网页说「现在在阅读器里」时接管，其余状态一律放行，
+       否则用户想调音量却发现屏幕在翻页。 */
+    /** 外接翻页键：蓝牙踏板和蓝牙键盘发的都是这几组。
+     *  常见踏板出厂默认是 PageUp/PageDown，也有人配成方向键或媒体键 —— 全都认。 */
+    private fun pedalDir(code: Int): Int = when (code) {
+        KeyEvent.KEYCODE_PAGE_UP,
+        KeyEvent.KEYCODE_DPAD_UP,
+        KeyEvent.KEYCODE_DPAD_LEFT,
+        KeyEvent.KEYCODE_MEDIA_PREVIOUS -> -1
+        KeyEvent.KEYCODE_PAGE_DOWN,
+        KeyEvent.KEYCODE_DPAD_DOWN,
+        KeyEvent.KEYCODE_DPAD_RIGHT,
+        KeyEvent.KEYCODE_MEDIA_NEXT -> 1
+        else -> 0
+    }
+
+    /* 只在阅读器里接管按键（readerActive），其余状态一律放行 ——
+       否则连了蓝牙键盘，连曲谱列表都翻不动。 */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (readerActive) {
+            val code = event.keyCode
+            /* 音量键翻页做成开关：上台接翻谱器（踏板）时才打开。
+                平时要留着音量键调声音 —— 尤其是调节拍器音量，两者会打架。 */
+            val isVol = (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN) && volumeTurn
+            val dir = if (isVol) {
+                if (code == KeyEvent.KEYCODE_VOLUME_DOWN) 1 else -1
+            } else {
+                pedalDir(code)
+            }
+
+            if (dir != 0) {
+                if (event.action == KeyEvent.ACTION_DOWN && ::webView.isInitialized) {
+                    val now = System.currentTimeMillis()
+                    // 按住会连续发 DOWN（键盘约 50ms 一次），节流一下，不然会翻飞
+                    if (now - lastPedalAt > 110) {
+                        lastPedalAt = now
+                        webView.evaluateJavascript("window.__pedalTurn && window.__pedalTurn($dir)", null)
+                        if (!isVol && !pedalSeen) {
+                            pedalSeen = true
+                            webView.evaluateJavascript("window.__pedalSeen && window.__pedalSeen()", null)
+                        }
+                    }
+                }
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    /* 返回键 / 侧边返回：先问网页「有没有开着的二级界面」。
+       有就关掉那一层（菜单、弹窗、面板、抽屉…），一层层退；
+       全关完了才走原来的逻辑（阅读器 → 曲谱库 → 退出）。 */
+    override fun onBackPressed() {
+        if (!::webView.isInitialized) { super.onBackPressed(); return }
+        webView.evaluateJavascript(
+            "window.__backPressed ? (window.__backPressed() ? '1' : '0') : '0'"
+        ) { r ->
+            if (r == null || !r.contains("1")) {
+                if (webView.canGoBack()) webView.goBack() else super.onBackPressed()
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemUI()
+    }
+
+    private fun hideSystemUI() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.insetsController?.let { controller ->
+                controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                controller.systemBarsBehavior =
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                )
+        }
+    }
+}

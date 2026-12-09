@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 图标底色：极浅的纸白，比纯白多一点点暖，浅色壁纸上也不至于糊成一片 -->
+    <color name="ic_launcher_background">#FDFCFA</color>
+</resources>

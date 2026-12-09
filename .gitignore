@@ -1,0 +1,18 @@
+﻿# 构建产物 / 安装包
+*.apk
+build/
+.gradle/
+.kotlin/
+.revert424/
+# 本地环境
+local.properties
+.idea/
+*.iml
+# 签名密钥：绝对不要入库
+*.jks
+*.keystore
+# 打包/暂存目录
+_repo/
+*.zip
+# WorkBuddy 会话临时文件
+.workbuddy/

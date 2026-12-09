@@ -1,0 +1,116 @@
+# FlipScore · 翻个谱
+
+> 一个为「翻谱」这件事做的 Android 读谱 App：横屏双页、跟手翻页、眨眼/扭头翻页、外文术语中文标注，曲谱只留在本机。
+
+[![Platform](https://img.shields.io/badge/platform-Android-3DDC84?logo=android&logoColor=white)](#)
+[![Kotlin](https://img.shields.io/badge/Kotlin-2.x-7F52FF?logo=kotlin&logoColor=white)](#)
+[![License](https://img.shields.io/badge/license-MIT-0A84FF)](#许可)
+[![Local-first](https://img.shields.io/badge/data-local--first-34C759)](#隐私)
+
+---
+
+## 这是什么
+
+弹琴、排练的时候翻谱总是手忙脚乱：PDF 在平板里要一页页划、外文术语看不懂、想翻页还得腾出手。
+
+**FlipScore（翻个谱）** 把「读谱」这件事重新做了一遍：
+
+- **横屏一次看两页，一次翻两页**；竖屏自动退成单页；
+- 翻页跟手，像翻真的纸；
+- **眨眼、扭头就能翻页**，手不用离开琴键；
+- 谱面上的 `Adagio`、`渐强`、`♩=46` 旁边直接标中文；
+- 节拍器就在谱面上，点速度术语就能设定；
+- 没有账号、没有服务器，曲谱只存在你自己的设备上。
+
+![阅读器](docs/images/reader-landscape.png)
+
+## 功能
+
+| | 功能 | 说明 |
+|---|---|---|
+| 📖 | **双页 / 单页** | 横屏双页跨页对齐，竖屏单页；缩放作用于整张跨页 |
+| 👆 | **跟手翻页** | 手指拖动页面跟手位移，松手落定 |
+| 😉 | **眨眼翻页** | MediaPipe FaceLandmarker 识别单眼闭合，带校准与灵敏度 |
+| 🙃 | **扭头翻页** | 头部转动触发，带校准、阈值按个人实测写入 |
+| 🔤 | **术语翻译** | 约 300 条乐谱术语；文字层 + 本地 OCR 双通路；标题/歌词不误标 |
+| 🎵 | **节拍器** | WebAudio 提前排程，重音分 2/3/4/6 拍；点速度术语即可设定 |
+| 📥 | **导入** | 多选 PDF、图片、ZIP（自动解包导入里面的 PDF）、整库备份 |
+| 🌐 | **外部打开** | 文件管理器里「用翻个谱打开」= 导入并打开 |
+| 🗂️ | **NAS 同步** | 通过 WebDAV 从你的 NAS / 坚果云 / Alist 拉取曲谱（[说明](docs/nas-sync.md)） |
+| 🎨 | **动画** | 打开/关闭形变、列表 FLIP、统一缓动，不是生硬切换 |
+| 🔒 | **本地优先** | 相机/OCR/曲谱全部在本机，不上传 |
+
+![术语翻译](docs/images/reader-terms.png)
+
+![书库](docs/images/library.png)
+
+## 安装
+
+1. 从 [Releases](https://github.com/Yubenyuart/flipscore/releases) 下载最新的 `FlipScore-*.apk`；
+2. 允许「安装未知来源应用」，安装即可。
+
+> 要求 Android 10（API 29）及以上。相机权限只在开启眨眼/扭头翻页时才会用到。
+
+## 自己编译
+
+```bash
+# 1. 环境：JDK 17、Android SDK 35
+# 2. 把网页层同步进 assets（改过 app.js/style.css/index.html 之后必须做）
+cp score-viewer/{app.js,index.html,style.css,sw.js,THIRD_PARTY_NOTICES.txt} \
+   score-viewer-android/app/src/main/assets/
+
+# 3. 构建
+cd score-viewer-android
+./gradlew assembleRelease
+# 产物：app/build/outputs/apk/release/app-release.apk
+```
+
+工程结构：
+
+```
+score-viewer/            # 网页层（vanilla JS，无框架）
+  app.js                 # 阅读器、术语、导入、同步、动画
+  index.html / style.css # 界面
+  vendor/pdf.min.js      # PDF.js
+score-viewer-android/    # Kotlin 外壳
+  MainActivity.kt        # WebView + JS 桥（OCR / 相机 / 分享 / 眨眼引擎）
+  BlinkEngine.kt         # MediaPipe 眨眼与头部姿态
+docs/                    # 文档（NAS 同步说明等）
+tools/                   # 术语识别离线回归脚本
+```
+
+## 技术要点
+
+- **外壳**：Kotlin Activity + 全屏 WebView，JS 桥 `ScoreStand`；
+- **PDF**：PDF.js 渲染，IndexedDB 存原始字节与笔记；
+- **OCR**：ML Kit 中文识别，分块 2 张渲染图，本地完成；
+- **人脸**：MediaPipe Face Landmarker（blendshape），眨眼/扭头共用一套引擎；
+- **节拍器**：WebAudio 25ms 前瞻排程，避免 WebView 定时器抖动；
+- **术语**：文字层 + OCR 双通路，谱表检测区分歌词区，多个过滤器防误报。
+
+## 隐私
+
+- 没有账号、没有服务器、没有统计 SDK；
+- 相机画面只在内存中逐帧分析，不录制、不保存、不上传；
+- 曲谱、笔记、设置全部保存在设备本地；
+- NAS 同步是你主动填地址后直连你自己的服务器。
+
+完整说明见应用内 **设置 → 隐私政策**。
+
+## 路线图
+
+- [ ] iPad / iOS 版（WKWebView + Vision OCR）
+- [ ] 华为云空间同步（HUAWEI Drive Kit，需要 AGC 应用注册）
+- [ ] 术语库扩充与在线纠错
+- [ ] 更多翻页动效与手势
+
+## 许可
+
+- 应用代码：[MIT](LICENSE)
+- 第三方组件：PDF.js（Apache-2.0）、MediaPipe（Apache-2.0）、ML Kit（Google 服务条款）、
+  CameraX / AndroidX（Apache-2.0），详见 [THIRD_PARTY_NOTICES.txt](score-viewer/THIRD_PARTY_NOTICES.txt)
+- 字体：界面字体引用系统 MiSans（小米，免费商用），不打包字体文件
+
+## 联系
+
+问题 / 建议：欢迎开 Issue。邮箱：2050593416@qq.com

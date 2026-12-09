@@ -1,0 +1,42 @@
+翻谱 · 第三方组件与许可
+================================
+
+本应用包含以下第三方组件。各组件版权归其作者所有，按下列许可使用。
+
+1. PDF.js
+   版权：Copyright 2023 Mozilla Foundation
+   许可：Apache License 2.0
+   说明：网页层用它渲染 PDF。许可全文随包附带：assets/vendor/PDFJS_LICENSE.txt
+   来源：https://github.com/mozilla/pdf.js
+
+2. MediaPipe Tasks · Face Landmarker
+   版权：Copyright Google LLC
+   许可：Apache License 2.0（模型 face_landmarker.task 同为 Apache-2.0）
+   说明：用于眨眼/扭头识别的人脸关键点与 blendshape。
+   来源：https://github.com/google-ai-edge/mediapipe
+
+3. ML Kit（Face Detection / Text Recognition）
+   版权：Copyright Google LLC
+   许可：ML Kit Terms of Service（包含 Google APIs Terms of Service）；
+         SDK 代码为 Apache License 2.0
+   说明：早期版本的人脸检测；扫描件 OCR（文字识别）。
+   来源：https://developers.google.com/ml-kit/terms
+
+4. AndroidX / CameraX
+   版权：Copyright The Android Open Source Project
+   许可：Apache License 2.0
+   来源：https://developer.android.com/jetpack/androidx
+
+5. MiSans 字体
+   版权：Copyright Xiaomi Inc.
+   许可：小米字体许可（免费商用，允许嵌入，要求在软件中注明）
+   说明：本应用**不打包**字体文件，仅在 CSS 中引用系统字体族名；
+         界面上「译」字在 HyperOS 上即以系统自带的 MiSans 渲染。
+   来源：https://hyperos.mi.com/font/faq
+
+---
+其它说明
+
+- 界面图标（含应用图标）为本项目自制，谱面演示页由代码实时生成（SVG），
+  不含任何第三方图片、音频或乐谱素材。
+- 用户导入的曲谱文件保存在设备本地（IndexedDB / 应用沙盒），应用不上传、不转发。
