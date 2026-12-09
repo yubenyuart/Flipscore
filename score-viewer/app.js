@@ -74,7 +74,7 @@
 
   var App = {
     /* 发版时改这里；导出诊断日志、关于弹窗都读它 */
-    version: '5.1.45',
+    version: '5.1.46',
     docs: [],
     folders: [],
     view: 'library',
@@ -10195,7 +10195,7 @@
     if (!updateBridgeOk()) { toast('当前版本不支持检查更新', 1800); return; }
     updState.busy = true;
     if (det) det.textContent = '正在检查更新…';
-    var id = window.ScoreStand.checkUpdate();
+    var id = window.ScoreStand.checkUpdate(App.version || '');
     updWait[id] = {
       res: function (raw) {
         updState.busy = false;

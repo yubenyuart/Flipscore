@@ -346,8 +346,9 @@ class MainActivity : Activity(), LifecycleOwner {
                 insets
             }
         } catch (e: Throwable) {}
+        try { webView.clearCache(true) } catch (e: Throwable) {}
         webView.addJavascriptInterface(ShareBridge(), "ScoreStand")
-        webView.loadUrl("file:///android_asset/index.html?sysdark=" + (if (isSystemDark()) "1" else "0") + "&v=20261210f")
+        webView.loadUrl("file:///android_asset/index.html?sysdark=" + (if (isSystemDark()) "1" else "0") + "&v=20261210h")
         handleExternalIntent(intent)
         pendingUpdateAction = readUpdateAction(intent)
         hideSystemUI()
@@ -913,26 +914,42 @@ class MainActivity : Activity(), LifecycleOwner {
 
         /* ---------------- 检查更新 / 下载 APK ---------------- */
         @JavascriptInterface
-        fun checkUpdate(): String {
+        fun checkUpdate(currentVersion: String): String {
             val id = java.util.UUID.randomUUID().toString()
             updateExec.execute {
                 var ok = true
                 var payload = ""
                 var lastErr = ""
-                for ((idx, mu) in UPDATE_MANIFEST_URLS.withIndex()) {
+                val stamp = System.currentTimeMillis()
+                for ((idx, mu0) in UPDATE_MANIFEST_URLS.withIndex()) {
                     try {
+                        /* 加时间戳参数穿透镜像缓存 */
+                        val mu = mu0 + (if (mu0.contains("?")) "&" else "?") + "t=" + stamp
                         val json = fetchJson(mu)
-                        payload = if (mu.contains("api.github.com")) parseLatestRelease(json) else parseManifest(json)
+                        payload = parseManifest(json)
                         break
                     } catch (e: Throwable) {
                         lastErr = e.message ?: "检查更新失败"
-                        android.util.Log.w("Update", "manifest source #$idx failed: $mu", e)
+                        android.util.Log.w("Update", "manifest source #$idx failed: $mu0", e)
+                    }
+                }
+                /* 清单拿到的版本不比当前新时，再用 GitHub API 复核一次（防镜像缓存滞后漏更新） */
+                if (payload.isNotBlank()) {
+                    try {
+                        val tag = org.json.JSONObject(payload).optString("tag", "")
+                        if (cmpVersion(tag, currentVersion) <= 0) {
+                            val apiPayload = parseLatestRelease(fetchJson(UPDATE_API + "?t=" + stamp))
+                            val apiTag = org.json.JSONObject(apiPayload).optString("tag", "")
+                            if (cmpVersion(apiTag, tag) > 0) payload = apiPayload
+                        }
+                    } catch (e: Throwable) {
+                        android.util.Log.w("Update", "api verify skipped", e)
                     }
                 }
                 if (payload.isBlank()) {
                     /* 清单全挂，最后再试一次 GitHub API */
                     try {
-                        payload = parseLatestRelease(fetchJson(UPDATE_API))
+                        payload = parseLatestRelease(fetchJson(UPDATE_API + "?t=" + stamp))
                     } catch (e: Throwable) {
                         ok = false
                         payload = lastErr.ifBlank { e.message ?: "检查更新失败" }
@@ -1378,12 +1395,13 @@ class MainActivity : Activity(), LifecycleOwner {
     private val UPDATE_REPO = "Yubenyuart/Flipscore"
     private val UPDATE_API = "https://api.github.com/repos/$UPDATE_REPO/releases/latest"
     /* 版本清单 update.json 的候选源：国内直连 → jsDelivr → 几个 gh-proxy 镜像 → 最后兜底 API */
+    /* raw / gh-proxy 缓存短，放前面；jsDelivr 有分钟级缓存，放最后兜底 */
     private val UPDATE_MANIFEST_URLS = listOf(
         "https://raw.githubusercontent.com/$UPDATE_REPO/main/update.json",
-        "https://cdn.jsdelivr.net/gh/$UPDATE_REPO@main/update.json",
         "https://gh-proxy.com/https://raw.githubusercontent.com/$UPDATE_REPO/main/update.json",
         "https://ghfast.top/https://raw.githubusercontent.com/$UPDATE_REPO/main/update.json",
-        "https://ghproxy.net/https://raw.githubusercontent.com/$UPDATE_REPO/main/update.json"
+        "https://ghproxy.net/https://raw.githubusercontent.com/$UPDATE_REPO/main/update.json",
+        "https://cdn.jsdelivr.net/gh/$UPDATE_REPO@main/update.json"
     )
     /* 下载 APK 的候选源：直连 → 镜像 */
     private fun apkCandidates(tag: String, apk: String): List<String> {
@@ -1574,6 +1592,21 @@ class MainActivity : Activity(), LifecycleOwner {
     }
 
     /* update.json：{tag,name,notes,apk,size,sha256} → 生成带候选下载地址的 JSON */
+    /* 简单语义版本比较：5.1.46 > 5.1.45 > 5.1.42.1 */
+    private fun cmpVersion(a: String, b: String): Int {
+        fun parts(v: String): List<Int> =
+            v.trim().removePrefix("v").removePrefix("V").split(".")
+                .map { it.toIntOrNull() ?: 0 }
+        val x = parts(a); val y = parts(b)
+        val n = maxOf(x.size, y.size)
+        for (i in 0 until n) {
+            val xi = x.getOrElse(i) { 0 }
+            val yi = y.getOrElse(i) { 0 }
+            if (xi != yi) return xi - yi
+        }
+        return 0
+    }
+
     private fun parseManifest(json: String): String {
         val o = org.json.JSONObject(json)
         val tag = o.optString("tag", "").trim()
