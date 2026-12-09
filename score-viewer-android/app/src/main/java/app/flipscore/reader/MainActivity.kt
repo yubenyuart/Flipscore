@@ -348,7 +348,7 @@ class MainActivity : Activity(), LifecycleOwner {
         } catch (e: Throwable) {}
         try { webView.clearCache(true) } catch (e: Throwable) {}
         webView.addJavascriptInterface(ShareBridge(), "ScoreStand")
-        webView.loadUrl("file:///android_asset/index.html?sysdark=" + (if (isSystemDark()) "1" else "0") + "&v=20261210h")
+        webView.loadUrl("file:///android_asset/index.html?sysdark=" + (if (isSystemDark()) "1" else "0") + "&v=20261210i")
         handleExternalIntent(intent)
         pendingUpdateAction = readUpdateAction(intent)
         hideSystemUI()

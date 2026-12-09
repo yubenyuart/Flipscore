@@ -74,7 +74,7 @@
 
   var App = {
     /* 发版时改这里；导出诊断日志、关于弹窗都读它 */
-    version: '5.1.46',
+    version: '5.1.47',
     docs: [],
     folders: [],
     view: 'library',
@@ -1177,13 +1177,28 @@
     });
   }
 
+  /* PPTX 暂不支持：导入/同步时给明确提示（10 分钟内不重复弹） */
+  function warnPptxUnsupported(count, fromSync) {
+    var now = Date.now();
+    if (App.lastPptxWarnAt && now - App.lastPptxWarnAt < 10 * 60 * 1000) return;
+    App.lastPptxWarnAt = now;
+    try {
+      openConfirm({
+        title: '暂不支持 PPTX',
+        text: (fromSync ? 'NAS 同步目录里有 ' + count + ' 个 PPT/PPTX 文件。\n\n' : '')
+          + '请先在 PowerPoint / WPS / Keynote 里另存为 PDF，再导入或放到 NAS 同步目录。',
+        confirmLabel: '我知道了'
+      });
+    } catch (e) {}
+  }
+
   async function handleFiles(fileList) {
     var files = Array.prototype.slice.call(fileList || []);
     if (!files.length) return;
     var pptxFiles = files.filter(function (f) { return /\.(pptx?|key)$/i.test(f.name || ''); });
     if (pptxFiles.length) {
       files = files.filter(function (f) { return !/\.(pptx?|key)$/i.test(f.name || ''); });
-      warnPptxUnsupported(pptxFiles.length, false);
+      if (typeof warnPptxUnsupported === 'function') warnPptxUnsupported(pptxFiles.length, false);
       if (!files.length) return;
     }
     var fscores = files.filter(function (f) { return /\.fscore$/i.test(f.name); });
@@ -1611,7 +1626,7 @@
       allFiles.forEach(function (f) { fileMap[f.name] = f.size; });
       var list = allFiles.filter(function (f) { return /\.pdf$/i.test(f.name); });
       var pptxOnNas = allFiles.filter(function (f) { return /\.(pptx?|key)$/i.test(f.name); });
-      if (pptxOnNas.length) warnPptxUnsupported(pptxOnNas.length, true);
+      if (pptxOnNas.length && typeof warnPptxUnsupported === 'function') warnPptxUnsupported(pptxOnNas.length, true);
       /* 读取并合并远端索引（文件夹 / 归属 / 收藏 / 最近页 / 删除标记） */
       var nasIdx = normNasIndex(await nasGetJson(cfg, NAS_INDEX_NAME));
       try { if (mergeNasIndex(nasIdx)) renderLibrary(); } catch (e) {}
