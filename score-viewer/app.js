@@ -74,7 +74,7 @@
 
   var App = {
     /* 发版时改这里；导出诊断日志、关于弹窗都读它 */
-    version: '5.1.44',
+    version: '5.1.45',
     docs: [],
     folders: [],
     view: 'library',
@@ -86,6 +86,7 @@
     selecting: false,
     selected: [],
     longPressFired: false,
+    libReady: false,
     currentId: null,
     readerPushed: false,
     transitionOrigin: null,
@@ -124,7 +125,7 @@
       noteColors: ['#d92d20', '#16181d', '#1668e3', '#1a9e57'],
       noteCustom: '#ff8a00',
       noteHlWidth: 15, noteEraser: 6, noteEraserMode: 'range',
-      nasUrl: '', nasUser: '', nasPass: '', nasRemember: false, onlineComposer: false, nasRecent: [],
+      nasUrl: '', nasUser: '', nasPass: '', nasRemember: false, autoSync: false, onlineComposer: false, nasRecent: [],
       wink: false, winkSwap: false, winkDebug: false, sensLevel: 2,
       winkMode: 'blink', blinkSens: 1.0, blinkHold: 130, blinkCal: false, headCal: false, metroBpm: 80, metroBeats: 4, metroTop: 0, volTurn: false, metroDotTop: 0, showTerms: true,
     }
@@ -292,7 +293,7 @@
         noteColors: App.prefs.noteColors, noteCustom: App.prefs.noteCustom,
         noteHlWidth: App.prefs.noteHlWidth, noteEraser: App.prefs.noteEraser,
         noteEraserMode: App.prefs.noteEraserMode,
-        nasUrl: App.prefs.nasUrl, nasUser: App.prefs.nasUser, nasRecent: App.prefs.nasRecent,
+        nasUrl: App.prefs.nasUrl, nasUser: App.prefs.nasUser, autoSync: !!App.prefs.autoSync, nasRecent: App.prefs.nasRecent,
         nasRemember: App.prefs.nasRemember, onlineComposer: App.prefs.onlineComposer,
         wink: App.prefs.wink, winkSwap: App.prefs.winkSwap, winkDebug: App.prefs.winkDebug,
         winkMode: App.prefs.winkMode, blinkSens: App.prefs.blinkSens,
@@ -399,8 +400,8 @@
     });
   }
 
-  function persistDoc(doc) { return dbPut('docs', doc).catch(warnPersist); }
-  function persistFolder(folder) { return dbPut('folders', folder).catch(warnPersist); }
+  function persistDoc(doc) { App.nasDirty = true; return dbPut('docs', doc).catch(warnPersist); }
+  function persistFolder(folder) { App.nasDirty = true; return dbPut('folders', folder).catch(warnPersist); }
 
   /* ---------------- 演示曲谱 ---------------- */
 
@@ -1179,6 +1180,12 @@
   async function handleFiles(fileList) {
     var files = Array.prototype.slice.call(fileList || []);
     if (!files.length) return;
+    var pptxFiles = files.filter(function (f) { return /\.(pptx?|key)$/i.test(f.name || ''); });
+    if (pptxFiles.length) {
+      files = files.filter(function (f) { return !/\.(pptx?|key)$/i.test(f.name || ''); });
+      warnPptxUnsupported(pptxFiles.length, false);
+      if (!files.length) return;
+    }
     var fscores = files.filter(function (f) { return /\.fscore$/i.test(f.name); });
     var zips = files.filter(function (f) { return /\.zip$/i.test(f.name); });
     var pdfs = files.filter(function (f) { return /\.pdf$/i.test(f.name) || f.type === 'application/pdf'; });
@@ -1360,7 +1367,7 @@
         var name = '';
         try { name = decodeURIComponent(href.replace(/\/+$/, '').split('/').pop()); }
         catch (e) { name = href.split('/').pop(); }
-        if (!/\.pdf$/i.test(name) || name.charAt(0) === '.') continue;
+        if (name.charAt(0) === '.') continue;
         var lenEl = nodes[i].getElementsByTagNameNS('DAV:', 'getcontentlength')[0];
         out.push({ name: name, href: href, size: lenEl ? Number(lenEl.textContent) || 0 : 0 });
       }
@@ -1425,10 +1432,167 @@
     } finally { clearTimeout(timer); }
   }
 
-  async function syncFromNas() {
+
+  /* ---------------- NAS 索引 / 笔记同步 / 自动同步 ---------------- */
+  var NAS_INDEX_NAME = 'flipscore-index.json';
+  var NAS_NOTES_PREFIX = 'flipscore-notes-';
+
+  function nasKeyOf(d) {
+    if (!d) return '';
+    var base = String(d.srcName || d.name || '').trim();
+    if (!base) return '';
+    return base.replace(/[\\/:*?"<>|]/g, '_');
+  }
+  function nasPdfName(d) { return nasKeyOf(d) + '.pdf'; }
+  function nasNotesName(d) { return NAS_NOTES_PREFIX + nasKeyOf(d) + '.json'; }
+  function findDocByNasKey(key) {
+    var k = String(key || '');
+    if (!k) return null;
+    for (var i = 0; i < App.docs.length; i++) {
+      var d = App.docs[i];
+      if (d && !d.deletedAt && nasKeyOf(d) === k) return d;
+    }
+    return null;
+  }
+  function emptyNasIndex() { return { v: 1, updatedAt: 0, folders: [], docs: {}, tomb: { docs: {}, folders: {} } }; }
+  function normNasIndex(o) {
+    var idx = emptyNasIndex();
+    if (!o || typeof o !== 'object') return idx;
+    idx.updatedAt = Number(o.updatedAt) || 0;
+    if (Array.isArray(o.folders)) idx.folders = o.folders.filter(function (f) { return f && f.id && f.name; });
+    if (o.docs && typeof o.docs === 'object') idx.docs = o.docs;
+    if (o.tomb && o.tomb.docs && typeof o.tomb.docs === 'object') idx.tomb.docs = o.tomb.docs;
+    if (o.tomb && o.tomb.folders && typeof o.tomb.folders === 'object') idx.tomb.folders = o.tomb.folders;
+    return idx;
+  }
+  async function nasGetJson(cfg, name) {
+    try {
+      if (!davBridge()) return null;
+      var b64 = await davCall('get', cfg.url.replace(/\/+$/, '') + '/' + encodeURIComponent(name), cfg.user, cfg.pass);
+      if (!b64 || b64.indexOf('ERROR:') === 0) return null;
+      return JSON.parse(new TextDecoder().decode(b64ToBytes(b64)));
+    } catch (e) { return null; }
+  }
+  async function nasPutJson(cfg, name, obj) {
+    var buf = new TextEncoder().encode(JSON.stringify(obj));
+    await davUpload(cfg, name, buf.buffer);
+  }
+  async function nasDeleteFile(cfg, name) {
+    try { await davCall('delete', cfg.url.replace(/\/+$/, '') + '/' + encodeURIComponent(name), cfg.user, cfg.pass); } catch (e) {}
+  }
+
+  /* 合并远端索引 → 本地（文件夹、归属、收藏、最近页、删除标记） */
+  function mergeNasIndex(idx) {
+    var changed = false;
+    Object.keys(idx.tomb.docs).forEach(function (key) {
+      var ts = Number(idx.tomb.docs[key]) || 0;
+      var doc = findDocByNasKey(key);
+      if (!doc || !ts) return;
+      if ((doc.updatedAt || 0) <= ts) { doc.deletedAt = ts || Date.now(); persistDoc(doc); changed = true; }
+    });
+    idx.folders.forEach(function (rf) {
+      if (idx.tomb.folders[rf.id]) return;
+      var lf = findFolder(rf.id) || App.folders.find(function (f) { return f.name === rf.name; });
+      if (!lf) {
+        lf = { id: rf.id, name: rf.name, createdAt: Number(rf.createdAt) || Date.now(), updatedAt: Number(rf.updatedAt) || Date.now() };
+        App.folders.push(lf); persistFolder(lf); changed = true;
+      } else if ((Number(rf.updatedAt) || 0) > (lf.updatedAt || 0)) {
+        lf.name = rf.name; lf.updatedAt = Number(rf.updatedAt) || Date.now(); persistFolder(lf); changed = true;
+      }
+    });
+    Object.keys(idx.docs).forEach(function (key) {
+      if (idx.tomb.docs[key]) return;
+      var e = idx.docs[key] || {};
+      var doc = findDocByNasKey(key);
+      if (!doc) return;
+      var ts = Number(e.updatedAt) || 0;
+      if (ts > (doc.nasMetaAt || 0)) {
+        if (Array.isArray(e.folders)) setDocFolders(doc, e.folders.filter(function (x) { return !!findFolder(x); }));
+        if (typeof e.favorite === 'boolean') doc.favorite = e.favorite;
+        if (typeof e.lastPage === 'number') doc.lastPage = e.lastPage;
+        doc.nasMetaAt = ts;
+        persistDoc(doc);
+        changed = true;
+      }
+    });
+    return changed;
+  }
+
+  /* 每本谱一个 notes 文件，按 updatedAt 整本覆盖（LWW） */
+  async function syncNasNotes(cfg, fileMap) {
+    var up = 0, down = 0;
+    if (!davBridge()) return { up: up, down: down };
+    var active = App.docs.filter(function (d) { return d && !d.deletedAt && d.kind === 'pdf' && nasKeyOf(d); });
+    for (var i = 0; i < active.length; i++) {
+      var d = active[i];
+      var key = nasKeyOf(d);
+      var nm = NAS_NOTES_PREFIX + key + '.json';
+      var localTs = d.notesUpdatedAt || d.updatedAt || 0;
+      var hasLocal = d.notes && Object.keys(d.notes).length;
+      if (fileMap[nm]) {
+        var rj = await nasGetJson(cfg, nm);
+        var rts = rj && Number(rj.updatedAt) || 0;
+        if (rj && rts > localTs) {
+          d.notes = rj.notes || {};
+          if (Array.isArray(rj.bookmarks)) d.bookmarks = rj.bookmarks;
+          d.updatedAt = Date.now();
+          d.notesUpdatedAt = rts;
+          persistDoc(d);
+          down++;
+          if (App.currentId === d.id) { App.notes = d.notes; try { renderReader(null); } catch (e) {} }
+          continue;
+        }
+      }
+      if (hasLocal) {
+        try {
+          await nasPutJson(cfg, nm, { updatedAt: localTs || Date.now(), notes: d.notes || {}, bookmarks: d.bookmarks || [] });
+          up++;
+        } catch (e) {}
+      }
+    }
+    return { up: up, down: down };
+  }
+
+  function rebuildNasIndex() {
+    var idx = emptyNasIndex();
+    idx.updatedAt = Date.now();
+    idx.folders = App.folders.map(function (f) {
+      return { id: f.id, name: f.name, createdAt: f.createdAt || Date.now(), updatedAt: f.updatedAt || f.createdAt || Date.now() };
+    });
+    App.docs.forEach(function (d) {
+      if (!d || d.deletedAt) return;
+      var key = nasKeyOf(d);
+      if (!key) return;
+      idx.docs[key] = {
+        folders: docFolders(d),
+        favorite: !!d.favorite,
+        lastPage: d.lastPage || 0,
+        updatedAt: Math.max(d.updatedAt || 0, d.nasMetaAt || 0)
+      };
+    });
+    return idx;
+  }
+
+  /* ---------- 自动同步 ---------- */
+  var autoSyncTimer = 0;
+  function scheduleAutoSync(delay) {
+    if (!App.prefs.autoSync) return;
+    clearTimeout(autoSyncTimer);
+    autoSyncTimer = setTimeout(function () { runAutoSync(); }, delay == null ? 4000 : delay);
+  }
+  function runAutoSync() {
+    if (!App.prefs.autoSync || !App.nasDirty || App.syncing) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (!davCfg()) return;
+    try { syncFromNas({ auto: true }); } catch (e) {}
+  }
+
+  async function syncFromNas(opts) {
+    var autoSync = !!(opts && opts.auto);
     if (App.syncing) return;
     var cfg = davCfg();
     if (!cfg) {
+      if (autoSync) return;
       toast('先在设置里填 NAS 地址', 2200);
       openSettingsView();
       return;
@@ -1439,10 +1603,18 @@
     App.syncUI.visible = false;
     App.syncUI.text = '正在读取 NAS 目录…';
     App.syncUI.ratio = 0.02;
-    toast('同步已在后台开始 · 点曲谱库右上角刷新可查看进度', 2600);
+    if (!autoSync) toast('同步已在后台开始 · 点曲谱库右上角刷新可查看进度', 2600);
     try {
       syncProgressSet('正在读取 NAS 目录…', 0.02);
-      var list = await davList(cfg);
+      var allFiles = await davList(cfg);
+      var fileMap = {};
+      allFiles.forEach(function (f) { fileMap[f.name] = f.size; });
+      var list = allFiles.filter(function (f) { return /\.pdf$/i.test(f.name); });
+      var pptxOnNas = allFiles.filter(function (f) { return /\.(pptx?|key)$/i.test(f.name); });
+      if (pptxOnNas.length) warnPptxUnsupported(pptxOnNas.length, true);
+      /* 读取并合并远端索引（文件夹 / 归属 / 收藏 / 最近页 / 删除标记） */
+      var nasIdx = normNasIndex(await nasGetJson(cfg, NAS_INDEX_NAME));
+      try { if (mergeNasIndex(nasIdx)) renderLibrary(); } catch (e) {}
       /* ---------- 下载方向：NAS → 本地 ---------- */
       /* 判重不能只看本地显示名：本地改名（或标题被规整过）之后，
          名字和 NAS 上的文件对不上，就会把同一本再下一次。
@@ -1459,6 +1631,7 @@
       });
       var todo = list.filter(function (it) {
         var stem = it.name.replace(/\.pdf$/i, '');
+        if (nasIdx.tomb.docs[stem]) return false;   // 别的设备已删除，不再拉回来
         if (have[stem + '|' + it.size]) return false;
         // 体积唯一且本地有一本「没记来源」的同尺寸书：几乎肯定是同一份
         var legacy = App.docs.some(function (d) {
@@ -1479,7 +1652,10 @@
         if (!base) return;
         var fname = base.replace(/[\\/:*?"<>|]/g, '_') + '.pdf';
         if (remoteNames[fname] != null) return;
-        uploads.push({ name: fname, buf: d.buffer });
+        var stem = fname.replace(/\.pdf$/i, '');
+        var tombTs = Number(nasIdx.tomb.docs[stem]) || 0;
+        if (tombTs && (d.updatedAt || 0) <= tombTs) return;   // 远端已删除，本地也没改过：不上传
+        uploads.push({ name: fname, buf: d.buffer, key: stem });
       });
 
       var added = 0, failed = 0, uploaded = 0, upFailed = 0;
@@ -1510,12 +1686,43 @@
         try {
           if (uploads[j].buf.byteLength > 30 * 1024 * 1024) throw new Error('文件超过 30MB，先跳过');
           await davUpload(cfg, uploads[j].name, uploads[j].buf);
+          if (uploads[j].key) delete nasIdx.tomb.docs[uploads[j].key];
           uploaded++;
         } catch (e) {
           upFailed++;
         }
         await new Promise(function (r) { setTimeout(r, 0); });
       }
+      /* ---------- 删除方向：本地删掉的谱，删掉 NAS 上的 PDF 并记删除标记 ---------- */
+      var deletedOnNas = 0;
+      for (var k = 0; k < App.docs.length; k++) {
+        var dd = App.docs[k];
+        if (!dd || !dd.deletedAt) continue;
+        var dk = nasKeyOf(dd);
+        if (!dk) continue;
+        var pdfName = dk + '.pdf';
+        if (!fileMap[pdfName]) { nasIdx.tomb.docs[dk] = dd.deletedAt; continue; }
+        if (App.taskCancelled) break;
+        syncProgressSet('正在删除 NAS 上的 ' + pdfName, 0.97);
+        await nasDeleteFile(cfg, pdfName);
+        nasIdx.tomb.docs[dk] = dd.deletedAt;
+        deletedOnNas++;
+      }
+
+      /* ---------- 笔记 / 书签：按本同步（LWW） ---------- */
+      var noteRes = { up: 0, down: 0 };
+      try {
+        syncProgressSet('正在同步笔记…', 0.98);
+        noteRes = await syncNasNotes(cfg, fileMap);
+      } catch (e) {}
+
+      /* ---------- 写回索引 ---------- */
+      try {
+        syncProgressSet('正在写回索引…', 0.99);
+        await nasPutJson(cfg, NAS_INDEX_NAME, rebuildNasIndex());
+      } catch (e) {}
+
+      App.nasDirty = false;
       App.collection = 'all';
       App.seg = 'scores';
       renderLibrary();
@@ -1525,12 +1732,30 @@
         var parts = [];
         if (added) parts.push('新增 ' + added + ' 本');
         if (uploaded) parts.push('上传 ' + uploaded + ' 本');
+        if (deletedOnNas) parts.push('删除 ' + deletedOnNas + ' 本');
+        if (noteRes.up || noteRes.down) parts.push('笔记 ' + (noteRes.down ? '拉取 ' + noteRes.down : '上传 ' + noteRes.up));
         if (failed + upFailed) parts.push('失败 ' + (failed + upFailed) + ' 本');
         if (!parts.length) parts.push('已是最新');
-        toast('同步完成 · ' + parts.join(' · '), 2800);
+        if (!autoSync || added || uploaded || deletedOnNas || noteRes.up || noteRes.down) {
+          toast((autoSync ? '自动同步完成 · ' : '同步完成 · ') + parts.join(' · '), 2800);
+        }
       }
     } catch (e) {
-      toast('同步失败：' + (e && e.message ? e.message : '未知错误'), 3200);
+      var emsg = e && e.message ? e.message : '未知错误';
+      if (autoSync) {
+        var nowTs = Date.now();
+        if (!App.lastAutoFailAt || nowTs - App.lastAutoFailAt > 10 * 60 * 1000) {
+          App.lastAutoFailAt = nowTs;
+          openConfirm({
+            title: '自动同步失败',
+            text: 'NAS 同步没有完成：' + emsg + '\n\n检查网络或 NAS 后可以重试。',
+            confirmLabel: '重试', cancelLabel: '稍后',
+            onConfirm: function () { syncFromNas({ auto: true }); }
+          });
+        }
+      } else {
+        toast('同步失败：' + emsg, 3200);
+      }
     } finally {
       App.syncing = false;
       try { syncRing(false); } catch (e) {}
@@ -2248,6 +2473,16 @@
 
   function renderLibrary() {
     try { updateViewIcon(); } catch (e) {}
+    /* 冷启动时 IndexedDB 还没读完：先给加载动画，别闪一下「还没有曲谱」 */
+    if (!App.libReady) {
+      var grid0 = $('#doc-grid');
+      var empty0 = $('#empty-state');
+      if (empty0) empty0.classList.add('hidden');
+      if (grid0 && !App.docs.length) {
+        grid0.innerHTML = '<div class="lib-loading"><span class="spinner"></span><small>正在加载曲谱库…</small></div>';
+        return;
+      }
+    }
     var meta = collectionMeta();
     $('#collection-title').textContent = meta.title;
     var subText = meta.sub;
@@ -2321,10 +2556,10 @@
       var on = App.seg === 'folders';
       btn.classList.toggle('on', on);
       btn.setAttribute('aria-label', on ? '返回曲谱' : '文件夹');
-      // 曲谱页显示「书册」（分类），文件夹页显示音符（回曲谱）
+      // 曲谱页显示「文件夹」（进入文件夹分类），文件夹页显示音符（回曲谱）
       btn.innerHTML = on
         ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 17.4V6.4l9-1.7v10.7"/><circle cx="6.5" cy="17.7" r="2.5"/><circle cx="15.5" cy="15.2" r="2.5"/></svg>'
-        : icon('volume');
+        : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 7.1a2 2 0 0 1 2-2h4.1l2.2 2.3h6.9a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5.4a2 2 0 0 1-2-2z"/><path d="M3.4 9.9h17.2"/></svg>';
     }
   }
 
@@ -2370,6 +2605,20 @@
   }
 
   /* ---------------- 多选 ---------------- */
+
+
+  /* 曲谱库右上角「多选」入口：和文件夹 icon 并排，点击进入多选 */
+  (function bindMultiSelectButton() {
+    var btn = $('#btn-multiselect');
+    if (!btn) return;
+    btn.innerHTML = icon('select');
+    btn.addEventListener('click', function () {
+      if (App.selecting) { exitSelection(); return; }
+      if (App.seg === 'folders') { toast('先进入一个文件夹，再选择里面的曲谱', 1900); return; }
+      enterSelection(null);
+      toast('点曲谱卡片选择，选好后用下方按钮操作', 1800);
+    });
+  })();
 
   function enterSelection(id) {
     App.selecting = true;
@@ -2589,6 +2838,20 @@
       if (App.currentId === id) $('#reader-name').textContent = displayTitle(doc);
       toast('已重命名', 1200);
     } });
+  }
+
+  /* 把曲谱「追加」进某个文件夹：保留原来已在的文件夹，不覆盖 */
+  function addDocsToFolder(ids, folderId) {
+    ids.forEach(function (id) {
+      var doc = findDoc(id);
+      if (!doc) return;
+      var list = docFolders(doc).slice();
+      if (list.indexOf(folderId) < 0) list.push(folderId);
+      setDocFolders(doc, list);
+      doc.updatedAt = Date.now();
+      persistDoc(doc);
+    });
+    renderLibrary();
   }
 
   function moveDocs(ids, folderIds) {
@@ -2875,7 +3138,7 @@
         { icon: 'move', label: '移动到文件夹', action: function () { moveDoc(id); } },
         { icon: doc.favorite ? 'fav' : 'fav', label: doc.favorite ? '取消收藏' : '加入收藏', action: function () { toggleFavorite(id); } },
         { icon: 'select', label: '选择', action: function () { enterSelection(id); } },
-        { icon: 'trash', label: '删除', danger: true, action: function () { askTrashDoc(id); } }
+        { icon: 'trash', label: '删除', danger: true, action: function () { deleteDocsFlow([id]); } }
       ];
     }
 
@@ -2984,6 +3247,62 @@
         if (item && item.action) setTimeout(item.action, 40);
       });
     });
+  }
+
+  /* 统一的删除入口：在文件夹里先问「从该文件夹内删除 / 从所有位置删除」，
+     选后者才弹通用的「确定要删除吗？」 */
+  function removeDocsFromFolder(ids, folder) {
+    ids.forEach(function (id) {
+      var doc = findDoc(id);
+      if (!doc) return;
+      var list = docFolders(doc).filter(function (x) { return x !== folder.id; });
+      setDocFolders(doc, list);
+      doc.updatedAt = Date.now();
+      persistDoc(doc);
+    });
+    renderLibrary();
+    toast('已从「' + folder.name + '」移除 ' + ids.length + ' 本', 1600);
+  }
+
+  function confirmTrashDocs(ids) {
+    var n = ids.length;
+    var one = n === 1 ? findDoc(ids[0]) : null;
+    openConfirm({
+      title: '确定要删除吗？',
+      name: one ? one.name : ('这 ' + n + ' 本曲谱'),
+      text: '曲谱会移到「最近删除」，之后仍可恢复。',
+      confirmLabel: '删除', destructive: true,
+      onConfirm: function () {
+        ids.forEach(function (id) {
+          var doc = findDoc(id);
+          if (!doc) return;
+          doc.deletedAt = Date.now();
+          persistDoc(doc);
+          if (App.currentId === id) closeReader();
+        });
+        exitSelection();
+        renderLibrary();
+        toast('已移到最近删除', 1400);
+      }
+    });
+  }
+
+  function deleteDocsFlow(ids) {
+    if (!ids || !ids.length) return;
+    var folder = findFolder(App.collection);
+    if (folder) {
+      openSheet('删除 ' + ids.length + ' 项', [
+        { icon: 'trash', label: '从该文件夹内删除', danger: true, action: function () {
+          removeDocsFromFolder(ids.slice(), folder);
+          exitSelection();
+        } },
+        { icon: 'trash', label: '从所有位置删除', danger: true, action: function () {
+          confirmTrashDocs(ids.slice());
+        } }
+      ]);
+      return;
+    }
+    confirmTrashDocs(ids);
   }
 
   function askTrashDoc(id) {
@@ -3567,6 +3886,16 @@
       });
     }
 
+    var asw = $('#pref-auto-sync');
+    if (asw) {
+      asw.checked = !!App.prefs.autoSync;
+      asw.onchange = function () {
+        App.prefs.autoSync = !!asw.checked;
+        savePrefs();
+        if (asw.checked) { toast('已开启自动同步', 1400); scheduleAutoSync(1200); }
+        else toast('已关闭自动同步', 1400);
+      };
+    }
     var noc = $('#pref-online-composer');
     if (noc) {
       noc.checked = !!App.prefs.onlineComposer;
@@ -3893,6 +4222,7 @@
   }
 
   function openThumbMenu(index, anchorEl) {
+    if (thumbSelect.on) return;
     closeThumbMenu();
     if (anchorEl) anchorEl.classList.add('lifted');
     var panel = document.getElementById('page-overview') || document.body;
@@ -6817,6 +7147,118 @@
     return (App.currentId || '') + ':' + id;
   }
 
+  /* ---------------- 页面总览：多选 ---------------- */
+  var thumbSelect = { on: false, ids: {} };
+
+  function thumbSelCount() { return Object.keys(thumbSelect.ids).length; }
+  function syncThumbSelectUI() {
+    var n = thumbSelCount();
+    var title = $('#overview-title'); if (title) title.textContent = thumbSelect.on ? '已选 ' + n + ' 页' : '页面总览';
+    var cnt = $('#overview-count'); if (cnt) cnt.classList.toggle('hidden', thumbSelect.on);
+    var all = $('#btn-thumb-all'), del = $('#btn-thumb-del');
+    if (all) all.classList.toggle('hidden', !thumbSelect.on);
+    if (del) del.classList.toggle('hidden', !thumbSelect.on || n === 0);
+    var b = $('#btn-thumb-select');
+    if (b) b.classList.toggle('on', thumbSelect.on);
+    $$('#thumb-list .thumb-item').forEach(function (el) {
+      el.classList.toggle('sel', !!thumbSelect.ids[el.getAttribute('data-thumb')]);
+    });
+  }
+  function setThumbSelectMode(on) {
+    thumbSelect.on = !!on;
+    if (on) {
+      thumbSelect.ids = {};
+      var cur = String(App.index);
+      thumbSelect.ids[cur] = 1;   // 默认选中当前页，少点一次
+    } else {
+      thumbSelect.ids = {};
+    }
+    closeThumbMenu();
+    syncThumbSelectUI();
+  }
+  function toggleThumbSelect(i) {
+    var k = String(i);
+    if (thumbSelect.ids[k]) delete thumbSelect.ids[k]; else thumbSelect.ids[k] = 1;
+    syncThumbSelectUI();
+  }
+
+  async function deleteSelectedPages() {
+    var doc = findDoc(App.currentId);
+    if (!doc) return;
+    var idx = Object.keys(thumbSelect.ids).map(Number).filter(function (x) { return x >= 0; }).sort(function (a, b) { return a - b; });
+    if (!idx.length) { toast('先选择要删除的页面', 1200); return; }
+    var total = pageSeqOf(doc).length;
+    if (total - idx.length < 1) { toast('至少留一页', 1400); return; }
+    openConfirm({
+      title: '删除 ' + idx.length + ' 页',
+      text: '删除后可以用撤销（↶）恢复。', confirmLabel: '删除', destructive: true,
+      onConfirm: function () { doDeleteSelected(doc, idx); }
+    });
+  }
+
+  async function doDeleteSelected(doc, idx) {
+    try {
+      var before = snapshotDocState(doc);
+      var seq = pageSeqOf(doc);
+      var keep = [], map = {};
+      for (var i = 0; i < seq.length; i++) {
+        if (idx.indexOf(i) >= 0) continue;
+        map[i] = keep.length; keep.push(seq[i]);
+      }
+      doc.pages = keep;
+      var notes = {};
+      Object.keys(doc.notes || {}).forEach(function (k) {
+        var oi = Number(k);
+        if (map[oi] !== undefined) notes[String(map[oi])] = doc.notes[k];
+      });
+      doc.notes = notes;
+      if (Array.isArray(doc.bookmarks)) {
+        doc.bookmarks = doc.bookmarks.filter(function (bk) { return bk && map[bk.i] !== undefined; })
+          .map(function (bk) { return { i: map[bk.i], label: bk.label, at: bk.at }; });
+      }
+      if (typeof doc.lastPage === 'number') doc.lastPage = map[doc.lastPage] !== undefined ? map[doc.lastPage] : 0;
+      doc.updatedAt = Date.now();
+      await persistDoc(doc);
+      var after = snapshotDocState(doc);
+      pushAction('删除 ' + idx.length + ' 页',
+        function () { return restoreDocState(doc, before); },
+        function () { return restoreDocState(doc, after); });
+      App.notes = doc.notes || {};
+      App.noteUndo = [];
+      App.pages = await loadPages(doc);
+      App.index = clamp(map[App.index] !== undefined ? map[App.index] : 0, 0, Math.max(0, App.pages.length - 1));
+      setThumbSelectMode(false);
+      syncReaderMeta();
+      renderReader(null);
+      renderThumbList();
+      highlightThumb();
+      scheduleSave();
+      toast('已删除 ' + idx.length + ' 页', 1400);
+    } catch (e) {
+      toast('删除失败：' + (e && e.message ? e.message : '未知错误'), 2400);
+    }
+  }
+
+  (function bindThumbSelect() {
+    var b = $('#btn-thumb-select');
+    if (b) {
+      b.innerHTML = icon('select');
+      b.addEventListener('click', function () { setThumbSelectMode(!thumbSelect.on); });
+    }
+    var all = $('#btn-thumb-all');
+    if (all) all.addEventListener('click', function () {
+      thumbSelect.ids = {};
+      for (var i = 0; i < App.pages.length; i++) thumbSelect.ids[String(i)] = 1;
+      syncThumbSelectUI();
+    });
+    var del = $('#btn-thumb-del');
+    if (del) del.addEventListener('click', deleteSelectedPages);
+    var closeBtn = $('#btn-close-overview');
+    if (closeBtn) closeBtn.addEventListener('click', function (e) {
+      if (thumbSelect.on) { e.stopImmediatePropagation(); e.preventDefault(); setThumbSelectMode(false); }
+    }, true);
+  })();
+
   function renderThumbList() {
     thumbToken++;
     thumbQueue.length = 0;
@@ -6843,6 +7285,7 @@
         if (document.getElementById('thumb-menu')) { closeThumbMenu(); return; }
         if (Date.now() - (App.longPressAt || 0) < 700) return;
         var target = Number(btn.getAttribute('data-thumb'));
+        if (thumbSelect.on) { toggleThumbSelect(target); return; }
         var dir = target === App.index ? 0 : (target > App.index ? 1 : -1);
         App.index = target;
         App.zoom = 1; App.panX = 0; App.panY = 0;
@@ -7006,6 +7449,8 @@
   }
 
   function openOverview() {
+    try { setBarsMode('normal'); } catch (e) {}
+    if (thumbSelect.on) setThumbSelectMode(false);
     // 开谱时为了不压帧，缩略图列表是延后建的；万一还没建就直接补一次
     if (!$('#thumb-list').children.length) renderThumbList();
     $('#overview-backdrop').classList.remove('hidden');
@@ -7018,6 +7463,7 @@
   }
 
   function closeOverview() {
+    try { syncBarsForReader(); } catch (e) {}
     closeThumbMenu();
     $('#overview-backdrop').classList.add('hidden');
     thumbQueue.length = 0;
@@ -7444,6 +7890,7 @@
     $('#library-view').classList.toggle('active', name === 'library');
     $('#reader-view').classList.toggle('active', name === 'reader');
     if (name === 'reader') balanceReaderBar();
+    try { syncBarsForReader(); } catch (e) {}
     syncVolumeMode();
   }
 
@@ -7585,6 +8032,7 @@
     setNoteMode(false);
     flushNoteSave();
     clearSession();
+    scheduleAutoSync(3500);
     if (App.readerPushed && history.state && history.state.reader) {
       history.back();
     } else {
@@ -7612,10 +8060,12 @@
 
   function showReaderChrome(auto) {
     document.body.classList.remove('reader-chrome-hidden');
+    try { syncBarsForReader(); } catch (e) {}
     clearTimeout(App.chromeTimer);
     if (auto && App.prefs.autoChrome) {
       App.chromeTimer = setTimeout(function () {
         document.body.classList.add('reader-chrome-hidden');
+        try { syncBarsForReader(); } catch (e) {}
       }, 3200);
     }
   }
@@ -7625,6 +8075,7 @@
     else {
       document.body.classList.add('reader-chrome-hidden');
       clearTimeout(App.chromeTimer);
+      try { syncBarsForReader(); } catch (e) {}
     }
   }
 
@@ -8274,6 +8725,7 @@
     });
     d.notes = App.notes;
     d.updatedAt = Date.now();
+    d.notesUpdatedAt = d.updatedAt;
     persistDoc(d);
   }
 
@@ -8926,7 +9378,13 @@
 
     $('#sel-cancel').addEventListener('click', function () { exitSelection(); });
     $('#sel-all').addEventListener('click', function () {
-      var ids = filteredDocs().map(function (d) { return d.id; });
+      if (App.seg === 'folders') { toast('请先进入文件夹再选择曲谱', 1700); return; }
+      var list = filteredDocs();
+      if (!list.length) {
+        toast(findFolder(App.collection) ? '目前文件夹内没有曲谱' : '当前列表没有曲谱', 1600);
+        return;
+      }
+      var ids = list.map(function (d) { return d.id; });
       if (App.selected.length >= ids.length) { exitSelection(); return; }
       App.selected = ids;
       refreshSelectionUI();
@@ -8943,36 +9401,26 @@
       } else if (action === 'move') {
         var items = [{ icon: 'all', label: '归类到文件夹…', action: function () { exitSelection(); openFolderPick(ids); } }];
         App.folders.forEach(function (f) {
-          items.push({ icon: 'folder', label: f.name, action: function () { moveDocs(ids, f.id); exitSelection(); } });
+          items.push({ icon: 'folder', label: f.name, action: function () {
+          addDocsToFolder(ids, f.id);
+          exitSelection();
+          toast('已移动到「' + f.name + '」', 1500);
+        } });
         });
-        items.push({ icon: 'folderPlus', label: '新建文件夹', action: function () { createFolder(function (f) { moveDocs(ids, f.id); exitSelection(); }); } });
+        items.push({ icon: 'folderPlus', label: '新建文件夹', action: function () {
+          createFolder(function (f) {
+            addDocsToFolder(ids, f.id);
+            exitSelection();
+            toast('已移动到「' + f.name + '」', 1500);
+          });
+        } });
         openSheet('移动 ' + ids.length + ' 项到', items);
       } else if (action === 'restore') {
         ids.forEach(restoreDoc);
         exitSelection();
         renderLibrary();
       } else if (action === 'delete') {
-        var inTrash = App.collection === 'trash';
-        openConfirm({
-          title: inTrash ? '彻底删除 ' + ids.length + ' 项' : '删除 ' + ids.length + ' 项',
-          text: inTrash ? '删除后无法恢复。' : '删除的曲谱会进入最近删除，可随时恢复。',
-          confirmLabel: '删除', destructive: true, onConfirm: function () {
-            ids.forEach(function (id) {
-              var doc = findDoc(id);
-              if (!doc) return;
-              if (inTrash) {
-                App.docs = App.docs.filter(function (d) { return d.id !== id; });
-                dbDelete('docs', id).catch(warnPersist);
-              } else {
-                doc.deletedAt = Date.now();
-                persistDoc(doc);
-              }
-            });
-            exitSelection();
-            renderLibrary();
-            toast('已删除 ' + ids.length + ' 项', 1400);
-          }
-        });
+        deleteDocsFlow(ids);
       }
     });
 
@@ -9183,7 +9631,8 @@
           var t = await davCall('test', cfg.url, cfg.user, cfg.pass);
           if (t !== 'OK') throw new Error(t || '连接失败');
         }
-        var list = await davList(cfg);
+        var allNow = await davList(cfg);
+        var list = allNow.filter(function (f) { return /\.pdf$/i.test(f.name); });
         addRecentNas(cfg.url);
         if (detail) detail.textContent = '连接成功 · ' + list.length + ' 个 PDF';
         toast('连接成功 · ' + list.length + ' 个 PDF', 2000);
@@ -9227,6 +9676,30 @@
 
     /* 原生把设备屏幕圆角半径（CSS px）推过来。底栏最外侧的按钮压在弧线上
        会被切掉一块，所以左右内边距要加上这个半径；拿不到就保持 0。 */
+    window.__setAndroidInsets = function (top, bottom, gesture) {
+      try {
+        var st = document.documentElement.style;
+        st.setProperty('--safe-top', Math.max(0, Math.round(Number(top) || 0)) + 'px');
+        st.setProperty('--safe-bottom', Math.max(0, Math.round(Number(bottom) || 0)) + 'px');
+        App.insets = { top: Number(top) || 0, bottom: Number(bottom) || 0, gesture: !!gesture };
+      } catch (e) {}
+    };
+    /* 系统栏模式：reader = 状态栏常驻 + 导航栏沉浸；normal = 状态栏和导航栏都显示 */
+    function setBarsMode(mode) {
+      try { if (window.ScoreStand && window.ScoreStand.setBarsMode) window.ScoreStand.setBarsMode(mode); } catch (e) {}
+    }
+    function syncBarsForReader() {
+      if (App.view !== 'reader') { setBarsMode('normal'); return; }
+      var ov = document.getElementById('overview-backdrop');
+      var overviewOpen = !!ov && !ov.classList.contains('hidden');
+      var chromeHidden = document.body.classList.contains('reader-chrome-hidden');
+      /* 和工具栏同一个时刻切换：工具栏收起 → 两条栏一起收；工具栏唤出 → 一起出现 */
+      setBarsMode((chromeHidden && !overviewOpen) ? 'immersive' : 'normal');
+    }
+    try {
+      new MutationObserver(function () { try { syncBarsForReader(); } catch (e) {} })
+        .observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    } catch (e) {}
     window.__setCorners = function (l, r) {
       var st = document.documentElement.style;
       var L = Math.max(0, Math.round(Number(l) || 0));
@@ -9696,10 +10169,10 @@
     var urls = info.urls && info.urls.length ? info.urls : (info.url ? [info.url] : []);
     var name = 'FlipScore-' + String(info.tag || 'latest').replace(/[^0-9A-Za-z._-]/g, '') + '.apk';
     try {
-      localStorage.setItem('upd_last', JSON.stringify({ urls: urls, tag: info.tag || '', sha256: info.sha256 || '', name: name }));
+      localStorage.setItem('upd_last', JSON.stringify({ urls: urls, tag: info.tag || '', sha256: info.sha256 || '', size: info.size || 0, name: name }));
     } catch (e) {}
     toast('已开始下载更新，进度见通知栏', 2200);
-    var id = window.ScoreStand.downloadUpdate(JSON.stringify(urls), name, info.sha256 || '');
+    var id = window.ScoreStand.downloadUpdate(JSON.stringify(urls), name, info.sha256 || '', info.size || 0);
     updWait[id] = {
       res: function (uri) {
         updState.pendingUri = uri || '';
@@ -9735,7 +10208,7 @@
         }
         var d = cmpV(info.tag, App.version);
         if (d <= 0) {
-          openConfirm({ title: '已是最新版本', text: '当前 v' + App.version + '，GitHub 上最新是 ' + (info.tag || '?') + '。' });
+          openConfirm({ title: '已是最新版本', text: '当前 v' + App.version + '，最新版是 ' + (info.tag || '?') + '。' });
           return;
         }
         var notes = String(info.notes || '').split('\n').slice(0, 6).join('\n');
@@ -9790,7 +10263,7 @@
         { icon: 'fav', label: '书签', desc: '给这一屏加书签，或管理已有书签', action: openBookmarkMenu },
         { icon: 'pages', label: '页面总览', action: openOverview },
         { icon: 'info', label: '共 ' + doc.pageCount + ' 页 · 当前第 ' + (App.index + 1) + ' 页', action: function () {} },
-        { icon: 'trash', label: '删除', danger: true, action: function () { askTrashDoc(doc.id); } }
+        { icon: 'trash', label: '删除', danger: true, action: function () { deleteDocsFlow([doc.id]); } }
       ]);
     });
     $('#btn-prev').addEventListener('click', function () { turn(-1); });
@@ -9935,6 +10408,11 @@
     window.addEventListener('resize', onResize);
     balanceReaderBar();
     window.addEventListener('orientationchange', onResize);
+    /* 退到后台/切走 App：把还没同步的改动补一次 */
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') runAutoSync();
+    });
+    window.addEventListener('pagehide', function () { runAutoSync(); });
   }
 
   /* ---------------- 启动 ---------------- */
@@ -9974,6 +10452,7 @@
     renderSettings();
     renderLibrary();
     showView('library');
+    try { setBarsMode('normal'); } catch (e) {}
     try {
       var docs = await dbAll('docs');
       var folders = await dbAll('folders');
@@ -9988,6 +10467,7 @@
        老设备上播种过的样张在这里彻底清掉，默认就是空库。 */
     await purgeDemoDocs();
     loadProfiles();
+    App.libReady = true;
     renderLibrary();
     renderSettings();
     if (App.docs.length && !restoreSession()) showView('library');

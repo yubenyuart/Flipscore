@@ -190,6 +190,7 @@ class MainActivity : Activity(), LifecycleOwner {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyWindowBackground()
         setContentView(R.layout.activity_main)
+        try { androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false) } catch (e: Throwable) {}
         loadHeadCal()
         loadVolumeTurn()
         webView = findViewById(R.id.webview)
@@ -219,7 +220,7 @@ class MainActivity : Activity(), LifecycleOwner {
             @Suppress("DEPRECATION")
             allowUniversalAccessFromFileURLs = true
             mediaPlaybackRequiresUserGesture = false
-            cacheMode = WebSettings.LOAD_DEFAULT
+            cacheMode = WebSettings.LOAD_NO_CACHE
             /* 4.68 原样：明暗由页面自己按 sysdark 处理，禁止 WebView 强制暗化。
                33+ 用 WebSettings 的官方开关；29~32 用 View 的 forceDark
                （4.68 的 dex 里这里是 settings.setForceDark，jadx 把接收者推断错了，
@@ -318,8 +319,35 @@ class MainActivity : Activity(), LifecycleOwner {
                 bottomMargin = dp(100f)
             })
 
+        try {
+            window.decorView.setOnApplyWindowInsetsListener { v, insets ->
+                if (Build.VERSION.SDK_INT >= 30) {
+                    val d = resources.displayMetrics.density.coerceAtLeast(1f)
+                    val top = insets.getInsets(WindowInsets.Type.statusBars()).top / d
+                    val nav = insets.getInsets(WindowInsets.Type.navigationBars()).bottom / d
+                    var gesture = false
+                    try {
+                        gesture = android.provider.Settings.Secure.getInt(
+                            contentResolver, "navigation_mode", 0
+                        ) == 2
+                    } catch (e: Throwable) {}
+                    if (::webView.isInitialized) {
+                        webView.post {
+                            try {
+                                webView.evaluateJavascript(
+                                    "window.__setAndroidInsets && window.__setAndroidInsets(" +
+                                        top + "," + nav + "," + (if (gesture) "true" else "false") + ")",
+                                    null
+                                )
+                            } catch (e: Throwable) {}
+                        }
+                    }
+                }
+                insets
+            }
+        } catch (e: Throwable) {}
         webView.addJavascriptInterface(ShareBridge(), "ScoreStand")
-        webView.loadUrl("file:///android_asset/index.html?sysdark=" + if (isSystemDark()) "1" else "0")
+        webView.loadUrl("file:///android_asset/index.html?sysdark=" + (if (isSystemDark()) "1" else "0") + "&v=20261210f")
         handleExternalIntent(intent)
         pendingUpdateAction = readUpdateAction(intent)
         hideSystemUI()
@@ -918,7 +946,7 @@ class MainActivity : Activity(), LifecycleOwner {
         }
 
         @JavascriptInterface
-        fun downloadUpdate(urlsJson: String, fileName: String, sha256: String): String {
+        fun downloadUpdate(urlsJson: String, fileName: String, sha256: String, expectedSize: Long): String {
             val id = java.util.UUID.randomUUID().toString()
             runOnUiThread { requestNotifPermissionOnce() }
             updateExec.execute {
@@ -937,7 +965,7 @@ class MainActivity : Activity(), LifecycleOwner {
                     for ((ci, src) in candidates.withIndex()) {
                         try {
                             android.util.Log.i("Update", "download source #" + ci + ": " + src)
-                            uri = downloadApk(src, fileName, sha256) { pct ->
+                            uri = downloadApk(src, fileName, sha256, expectedSize) { pct ->
                                 runOnUiThread { showProgressNotif(pct) }
                                 val js = "window.__updateProgress && window.__updateProgress(" +
                                     org.json.JSONObject.quote(id) + "," + pct + ")"
@@ -980,6 +1008,11 @@ class MainActivity : Activity(), LifecycleOwner {
                 android.util.Log.w("Update", "install failed", e)
                 false
             }
+        }
+
+        @JavascriptInterface
+        fun setBarsMode(mode: String) {
+            runOnUiThread { applyBarsMode(if (mode == "immersive") "immersive" else "normal") }
         }
 
         @JavascriptInterface
@@ -1247,7 +1280,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 if (isDir || href.isEmpty()) continue
                 val rawName = href.trimEnd('/').substringAfterLast('/')
                 val name = try { java.net.URLDecoder.decode(rawName, "UTF-8") } catch (e: Throwable) { rawName }
-                if (!name.lowercase().endsWith(".pdf") || name.startsWith(".")) continue
+                if (name.startsWith(".")) continue
                 out.put(org.json.JSONObject().put("name", name).put("size", size).put("href", href))
             }
             out.toString()
@@ -1308,7 +1341,7 @@ class MainActivity : Activity(), LifecycleOwner {
             val url = baseUrl.trim().trimEnd('/') + "/" + android.net.Uri.encode(name)
             val req = okhttp3.Request.Builder().url(url)
                 .header("Authorization", davAuthHeader(user, pass))
-                .put(data.toRequestBody("application/pdf".toMediaType()))
+                .put(data.toRequestBody("application/octet-stream".toMediaType()))
                 .build()
             val call = davClient.newCall(req)
             davCurrentCall = call
@@ -1322,6 +1355,24 @@ class MainActivity : Activity(), LifecycleOwner {
         }
     }
 
+
+    private fun davDeleteNative(urlStr: String, user: String, pass: String): String {
+        return try {
+            val req = okhttp3.Request.Builder().url(urlStr)
+                .header("Authorization", davAuthHeader(user, pass))
+                .delete()
+                .build()
+            val call = davClient.newCall(req)
+            davCurrentCall = call
+            call.execute().use { resp ->
+                if (resp.isSuccessful || resp.code == 404) "OK" else davStatusText(resp.code)
+            }
+        } catch (e: Throwable) {
+            android.util.Log.w("WebDAV", "delete failed", e)
+            davCurrentCall = null
+            "ERROR:" + (e.message ?: e.javaClass.simpleName)
+        }
+    }
 
     /* ============ 检查更新 / 下载 APK ============ */
     private val UPDATE_REPO = "Yubenyuart/Flipscore"
@@ -1541,50 +1592,96 @@ class MainActivity : Activity(), LifecycleOwner {
             .toString()
     }
 
-    private fun downloadApk(url: String, fileName: String, expectedSha: String, progress: (Int) -> Unit): android.net.Uri {
-        val req = okhttp3.Request.Builder().url(url)
+    /* 断点续传：先下到 cache 里的 .part 文件，换源时带 Range 接着下；下完校验 sha256 再发布到「下载」目录 */
+    private fun downloadApk(
+        url: String, fileName: String, expectedSha: String, expectedSize: Long,
+        progress: (Int) -> Unit
+    ): android.net.Uri {
+        val dir = java.io.File(cacheDir, "updates")
+        dir.mkdirs()
+        val targetName = if (fileName.lowercase().endsWith(".apk")) fileName else fileName + ".apk"
+        val part = java.io.File(dir, targetName + ".part")
+        val already = if (part.exists()) part.length() else 0L
+        val reqB = okhttp3.Request.Builder().url(url)
             .header("User-Agent", "FlipScore-Android")
-            .build()
-        val call = davClient.newCall(req)
+        if (already > 0) reqB.header("Range", "bytes=" + already + "-")
+        val call = davClient.newCall(reqB.build())
         updateCall = call
         call.execute().use { resp ->
             if (!resp.isSuccessful) throw RuntimeException("HTTP " + resp.code)
             val body = resp.body ?: throw RuntimeException("空响应")
-            val total = body.contentLength()
+            val append = (resp.code == 206 && already > 0)
+            val bodyLen = body.contentLength()
+            val total = if (expectedSize > 0) expectedSize else (if (append) already else 0L) + bodyLen
+            val startDone = if (append) already else 0L
+            if (!append && part.exists()) part.delete()
+            java.io.FileOutputStream(part, append).use { out ->
+                copyWithProgress(body.byteStream(), out, startDone, total, progress) { call.cancel() }
+            }
+            if (expectedSize > 0 && part.length() != expectedSize) {
+                /* 大小对不上：可能镜像返回了错误页，删掉重下 */
+                part.delete()
+                throw RuntimeException("安装包大小不符，已切换下载源")
+            }
+            if (expectedSha.isNotBlank()) {
+                val got = sha256File(part)
+                if (!got.equals(expectedSha.trim(), ignoreCase = true)) {
+                    part.delete()
+                    throw RuntimeException("安装包校验失败，已切换下载源")
+                }
+            }
+            progress(100)
+            return publishApk(part, targetName)
+        }
+    }
+
+    private fun sha256File(f: java.io.File): String {
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        f.inputStream().use { ins ->
+            val buf = ByteArray(64 * 1024)
+            while (true) {
+                val n = ins.read(buf)
+                if (n <= 0) break
+                md.update(buf, 0, n)
+            }
+        }
+        return md.digest().joinToString("") { String.format("%02x", it) }
+    }
+
+    private fun publishApk(part: java.io.File, targetName: String): android.net.Uri {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
             val resolver = contentResolver
-            val api29 = android.os.Build.VERSION.SDK_INT >= 29
             val values = android.content.ContentValues()
-            val targetName = if (fileName.lowercase().endsWith(".apk")) fileName else fileName + ".apk"
-            if (api29) {
-                values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, targetName)
-                values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
-                values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
-                values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
-                val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                    ?: throw RuntimeException("无法创建下载文件")
-                var gotSha = ""
+            values.put(android.provider.MediaStore.MediaColumns.DISPLAY_NAME, targetName)
+            values.put(android.provider.MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
+            values.put(android.provider.MediaStore.MediaColumns.RELATIVE_PATH, android.os.Environment.DIRECTORY_DOWNLOADS)
+            values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 1)
+            val uri = resolver.insert(android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: throw RuntimeException("无法创建下载文件")
+            try {
                 resolver.openOutputStream(uri)?.use { os ->
-                    gotSha = copyWithProgress(body.byteStream(), os, total, progress) { call.cancel() }
+                    part.inputStream().use { ins -> ins.copyTo(os, 128 * 1024) }
                 } ?: throw RuntimeException("无法写入下载文件")
-                checkSha(gotSha, expectedSha, {
-                    try { resolver.delete(uri, null, null) } catch (e: Throwable) {}
-                })
                 values.clear()
                 values.put(android.provider.MediaStore.MediaColumns.IS_PENDING, 0)
                 resolver.update(uri, values, null, null)
-                return uri
-            } else {
-                val dir = java.io.File(cacheDir, "updates")
-                dir.mkdirs()
-                val f = java.io.File(dir, targetName)
-                var gotSha = ""
-                f.outputStream().use { os -> gotSha = copyWithProgress(body.byteStream(), os, total, progress) { call.cancel() } }
-                checkSha(gotSha, expectedSha, { try { f.delete() } catch (e: Throwable) {} })
-                return androidx.core.content.FileProvider.getUriForFile(
-                    this@MainActivity, "$packageName.fileprovider", f
-                )
+            } catch (e: Throwable) {
+                try { resolver.delete(uri, null, null) } catch (e2: Throwable) {}
+                throw e
             }
+            part.delete()
+            return uri
         }
+        val dir = java.io.File(cacheDir, "updates")
+        val f = java.io.File(dir, targetName)
+        if (f.exists()) f.delete()
+        if (!part.renameTo(f)) {
+            part.inputStream().use { ins -> f.outputStream().use { os -> ins.copyTo(os, 128 * 1024) } }
+            part.delete()
+        }
+        return androidx.core.content.FileProvider.getUriForFile(
+            this@MainActivity, "$packageName.fileprovider", f
+        )
     }
 
     private fun checkSha(got: String, expected: String, cleanup: () -> Unit) {
@@ -1596,12 +1693,11 @@ class MainActivity : Activity(), LifecycleOwner {
     }
 
     private fun copyWithProgress(
-        input: java.io.InputStream, output: java.io.OutputStream, total: Long, progress: (Int) -> Unit,
-        abort: () -> Unit
-    ): String {
-        val md = java.security.MessageDigest.getInstance("SHA-256")
+        input: java.io.InputStream, output: java.io.OutputStream, startDone: Long, total: Long,
+        progress: (Int) -> Unit, abort: () -> Unit
+    ) {
         val buf = ByteArray(64 * 1024)
-        var done = 0L
+        var done = startDone
         var lastPct = -1
         /* 卡死看门狗：10 秒收不到任何新数据就取消当前请求，让上层换下一个镜像 */
         val lastDataAt = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
@@ -1616,28 +1712,25 @@ class MainActivity : Activity(), LifecycleOwner {
             }
         }.apply { isDaemon = true; start() }
         try {
-        while (true) {
-            val n = input.read(buf)
-            if (n <= 0) break
-            output.write(buf, 0, n)
-            md.update(buf, 0, n)
-            done += n
-            lastDataAt.set(System.currentTimeMillis())
-            if (total > 0) {
-                val pct = (done * 100 / total).toInt()
-                if (pct != lastPct && pct % 2 == 0) {
-                    lastPct = pct
-                    progress(pct)
+            while (true) {
+                val n = input.read(buf)
+                if (n <= 0) break
+                output.write(buf, 0, n)
+                done += n
+                lastDataAt.set(System.currentTimeMillis())
+                if (total > 0) {
+                    val pct = (done * 100 / total).toInt().coerceIn(0, 100)
+                    if (pct != lastPct) {
+                        lastPct = pct
+                        progress(pct)
+                    }
                 }
             }
-        }
+            output.flush()
         } finally {
             alive.set(false)
             watchdog.interrupt()
         }
-        output.flush()
-        progress(100)
-        return md.digest().joinToString("") { String.format("%02x", it) }
     }
 
     private fun notifyWinkState(state: String) {
@@ -2426,22 +2519,32 @@ class MainActivity : Activity(), LifecycleOwner {
         if (hasFocus) hideSystemUI()
     }
 
-    private fun hideSystemUI() {
+    @Volatile private var barsMode = "normal"
+
+    private fun hideSystemUI() { applyBarsMode(barsMode) }
+
+    private fun applyBarsMode(mode: String) {
+        android.util.Log.i("FlipBars", "applyBarsMode=$mode")
+        barsMode = if (mode == "immersive") "immersive" else "normal"
+        val immersive = barsMode == "immersive"
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.insetsController?.let { controller ->
-                controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
-                controller.systemBarsBehavior =
-                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (immersive) {
+                    /* 一次调用同时收起通知栏和小白条，避免先后执行造成闪一下 */
+                    controller.hide(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                    controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                } else {
+                    controller.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
+                    controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_DEFAULT
+                }
             }
         } else {
             @Suppress("DEPRECATION")
             window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    or View.SYSTEM_UI_FLAG_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE
                     or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                    or (if (immersive) View.SYSTEM_UI_FLAG_HIDE_NAVIGATION else 0)
+                    or (if (immersive) View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY else 0)
                 )
         }
     }

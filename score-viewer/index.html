@@ -33,7 +33,7 @@
   </script>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icons/icon-192.png" type="image/png">
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=20261210f">
 </head>
 <body>
   <div id="app">
@@ -81,8 +81,9 @@
             <p id="collection-subtitle">0 本曲谱</p>
           </div>
           <div class="header-actions">
+            <button id="btn-multiselect" class="bar-btn" type="button" aria-label="多选"></button>
             <button id="btn-folders" class="bar-btn" type="button" aria-label="文件夹">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.8" y="6.6" width="4" height="12.2" rx="1.1"/><rect x="9.4" y="4" width="4.8" height="14.8" rx="1.2"/><path d="M9.4 6.8h4.8M9.4 16h4.8"/><path d="M16.6 6.6l3.1.9a1 1 0 0 1 .7 1.2l-2.6 9.5"/></svg>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 7.1a2 2 0 0 1 2-2h4.1l2.2 2.3h6.9a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5.4a2 2 0 0 1-2-2z"/><path d="M3.4 9.9h17.2"/></svg>
             </button>
             <button id="btn-del-folder" class="bar-btn danger" type="button" aria-label="删除文件夹">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9.5 7V4.5h5V7M7 7l1 12.5h8L17 7"/></svg>
@@ -335,7 +336,7 @@
             <img class="app-icon" src="icons/app-icon.png" alt="">
           </div>
           <h2>翻个谱</h2>
-          <p>曲谱库 · v5.1.44</p>
+          <p>曲谱库 · v5.1.45</p>
         </div>
 
         <div class="group-label">阅读</div>
@@ -444,13 +445,17 @@
             <div class="row-main"><b>NAS 双向同步</b><small>通过 WebDAV 与你的 NAS / 坚果云 / Alist 双向同步</small></div>
             <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
           </button>
+          <label class="row" for="pref-auto-sync">
+            <div class="row-main"><b>自动同步</b><small>回到曲谱库或退到后台时自动同步；默认关闭</small></div>
+            <span class="switch"><input type="checkbox" id="pref-auto-sync"><i></i></span>
+          </label>
         </div>
 
         <div class="group-label">关于</div>
         <div class="group-card">
           <button class="row row-btn" id="row-version" type="button">
             <div class="row-main"><b>版本</b><small id="version-detail">点一下检查更新</small></div>
-            <span class="row-value" id="about-version">5.1.44</span>
+            <span class="row-value" id="about-version">5.1.45</span>
           </button>
           <button class="row row-btn" id="row-privacy" type="button">
             <div class="row-main"><b>隐私政策</b><small>相机、曲谱与识别全部在本机处理</small></div>
@@ -658,6 +663,6 @@
   </div>
 
   <script src="./vendor/pdf.min.js"></script>
-  <script src="./app.js"></script>
+  <script src="./app.js?v=20261210f"></script>
 </body>
 </html>

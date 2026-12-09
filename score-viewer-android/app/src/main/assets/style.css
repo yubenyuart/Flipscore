@@ -530,7 +530,7 @@ body.in-trash .sel-actions button[data-sel-action="move"] { display: none; }
   background: color-mix(in srgb, var(--surface) 76%, transparent);
   -webkit-backdrop-filter: blur(26px) saturate(180%);
   backdrop-filter: blur(26px) saturate(180%);
-  transition: opacity 220ms ease, transform 280ms var(--ease-ios);
+  transition: transform 260ms var(--ease-ios);
 }
 @supports not (background: color-mix(in srgb, #fff 50%, transparent)) {
   .reader-bar { background: rgba(255, 255, 255, 0.82); }
@@ -578,8 +578,8 @@ body.in-folder #btn-del-folder { display: grid; }
 #btn-reader-fav.fav-on { color: #ff9f0a; }
 #btn-reader-fav.fav-on svg { fill: #ff9f0a; stroke: #ff9f0a; }
 
-body.reader-chrome-hidden .reader-bar { opacity: 0; pointer-events: none; transform: translateY(-8px); }
-body.reader-chrome-hidden .reader-bottom { transform: translateY(8px); }
+body.reader-chrome-hidden .reader-bar { opacity: 1; pointer-events: none; transform: translateY(-100%); }
+body.reader-chrome-hidden .reader-bottom { transform: translateY(100%); }
 
 #stage {
   position: relative; flex: 1; min-height: 0; width: 100%; overflow: hidden;
@@ -1806,3 +1806,30 @@ body.reader-chrome-hidden body.reader-chrome-hidden #metro-panel:not(.hidden) + 
 .strip-item { contain: layout paint; }
 #page-badge .pb-fill { will-change: width; }
 #page-badge .pb-knob { will-change: left; }
+
+
+/* 页面总览：右上角「多选」按钮 + 选中态 */
+.ov-sel-btn { margin-left: auto; }
+.ov-sel-btn svg { width: 21px; height: 21px; }
+.overview-head .text-btn.danger { color: var(--danger); }
+.thumb-item.sel .thumb-frame { outline: 3px solid var(--accent); outline-offset: 1px; border-radius: 10px; }
+.thumb-item.sel::after {
+  content: "✓";
+  position: absolute; top: 6px; right: 6px; z-index: 3;
+  width: 22px; height: 22px; border-radius: 50%;
+  background: var(--accent); color: #fff;
+  font-size: 13px; font-weight: 700; line-height: 22px; text-align: center;
+  box-shadow: 0 1px 4px rgba(0,0,0,.3);
+}
+.thumb-item { position: relative; }
+
+
+/* 冷启动加载库：固定在整屏正中间 */
+.lib-loading {
+  position: fixed; inset: 0; z-index: 5;
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center; gap: 14px;
+  padding: 0; color: var(--label-2); font-size: 15px; font-weight: 500;
+  letter-spacing: 0.01em; pointer-events: none;
+}
+.lib-loading .spinner { width: 34px; height: 34px; border-width: 3px; }
