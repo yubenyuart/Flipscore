@@ -3888,16 +3888,28 @@
 
     var asw = $('#pref-auto-sync');
     if (asw) {
-      if (!asw.__autoBound) {
-        asw.__autoBound = 1;
-        asw.addEventListener('change', function () {
-          App.prefs.autoSync = !!asw.checked;
+      /* 开关的「亮/灭」是靠 .switch.on 这个 class 控制的，光改 checked 不会变色 */
+      var autoSw = asw.closest('.switch');
+      var paintAutoSw = function () {
+        asw.checked = !!App.prefs.autoSync;
+        if (autoSw) autoSw.classList.toggle('on', !!App.prefs.autoSync);
+      };
+      paintAutoSw();
+      /* 不用 label 的原生激活：点一下会触发两次 change（先 true 再 false），看起来就是「点不亮」。
+         改成自己接管点击，一次点击只切换一次。 */
+      var autoRow = asw.closest('label') || asw.closest('.row');
+      if (autoRow && !autoRow.__autoBound) {
+        autoRow.__autoBound = 1;
+        autoRow.addEventListener('click', function (e) {
+          e.preventDefault();
+          e.stopPropagation();
+          App.prefs.autoSync = !App.prefs.autoSync;
           savePrefs();
-          if (asw.checked) { toast('已开启自动同步', 1400); scheduleAutoSync(1200); }
+          paintAutoSw();
+          if (App.prefs.autoSync) { toast('已开启自动同步', 1400); scheduleAutoSync(1200); }
           else toast('已关闭自动同步', 1400);
         });
       }
-      asw.checked = !!App.prefs.autoSync;
     }
     var noc = $('#pref-online-composer');
     if (noc) {
