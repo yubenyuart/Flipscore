@@ -74,7 +74,7 @@
 
   var App = {
     /* 发版时改这里；导出诊断日志、关于弹窗都读它 */
-    version: '5.1.42.1',
+    version: '5.1.43',
     docs: [],
     folders: [],
     view: 'library',
@@ -9663,8 +9663,37 @@
     toast('更新已下载完成，可在通知栏点按安装', 2600);
   }
   window.__updateInstallPrompt = function (uri) { promptInstallApk(uri); };
+  /* 通知里的「重试」按钮 → 回到应用后直接重新下载 */
+  window.__updateRetry = function () {
+    var info = updState.lastInfo;
+    if (!info || !info.url) {
+      try { info = JSON.parse(localStorage.getItem('upd_last') || '{}'); } catch (e) { info = {}; }
+    }
+    if (info && info.url) startUpdateDownload(info);
+    else checkUpdateFlow();
+  };
+  /* 点「进度/失败」通知回到应用时，定位到设置里的「关于」 */
+  window.__openAbout = function () {
+    try { openSettings(); } catch (e) {}
+    setTimeout(function () {
+      var r = document.getElementById('row-version');
+      if (r && r.scrollIntoView) r.scrollIntoView({ block: 'center' });
+    }, 420);
+  };
+  /* Android 13+ 通知权限被拒绝时的一次性说明 */
+  window.__notifDenied = function () {
+    openConfirm({
+      title: '通知权限被拒绝',
+      text: '拒绝后，下载进度和「下载完成」提醒不会出现在通知栏，更新会静默下载到「下载」目录。\n\n建议允许通知，下载进度更清楚。',
+      confirmLabel: '去开启', cancelLabel: '知道了',
+      onConfirm: function () {
+        try { if (window.ScoreStand && ScoreStand.openNotifSettings) ScoreStand.openNotifSettings(); } catch (e) {}
+      }
+    });
+  };
   function startUpdateDownload(info) {
     updState.lastInfo = info;
+    try { localStorage.setItem('upd_last', JSON.stringify({ url: info.url || '', tag: info.tag || '' })); } catch (e) {}
     var name = 'FlipScore-' + String(info.tag || 'latest').replace(/[^0-9A-Za-z._-]/g, '') + '.apk';
     toast('已开始下载更新，进度见通知栏', 2200);
     var id = window.ScoreStand.downloadUpdate(info.url, name);

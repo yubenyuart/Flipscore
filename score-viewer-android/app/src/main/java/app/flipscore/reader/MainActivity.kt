@@ -164,6 +164,27 @@ class MainActivity : Activity(), LifecycleOwner {
         private const val GLARE_OFF = 0.012f
     }
 
+    private var pendingUpdateAction: String? = null
+
+    private fun readUpdateAction(intent: Intent?): String? {
+        if (intent == null) return null
+        return when {
+            intent.getBooleanExtra("retry_update", false) -> "retry"
+            intent.getBooleanExtra("open_about", false) -> "about"
+            else -> null
+        }
+    }
+
+    private fun runUpdateAction(action: String) {
+        val js = if (action == "retry") {
+            "window.__updateRetry && window.__updateRetry()"
+        } else {
+            "window.__openAbout && window.__openAbout()"
+        }
+        if (!::webView.isInitialized) return
+        webView.post { try { webView.evaluateJavascript(js, null) } catch (e: Throwable) {} }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -237,6 +258,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 super.onPageFinished(view, url)
                 webReady = true
                 flushPendingExternal()
+                pendingUpdateAction?.let { act -> pendingUpdateAction = null; runUpdateAction(act) }
             }
         }
 
@@ -299,6 +321,7 @@ class MainActivity : Activity(), LifecycleOwner {
         webView.addJavascriptInterface(ShareBridge(), "ScoreStand")
         webView.loadUrl("file:///android_asset/index.html?sysdark=" + if (isSystemDark()) "1" else "0")
         handleExternalIntent(intent)
+        pendingUpdateAction = readUpdateAction(intent)
         hideSystemUI()
         lifecycleRegistry.currentState = Lifecycle.State.CREATED
     }
@@ -307,7 +330,12 @@ class MainActivity : Activity(), LifecycleOwner {
         super.onNewIntent(intent)
         setIntent(intent)
         handleExternalIntent(intent)
+        val action = readUpdateAction(intent)
+        if (action != null) {
+            if (webReady) runUpdateAction(action) else pendingUpdateAction = action
+        }
     }
+
 
     /** 其它应用 / 文件管理器把 PDF 递进来（ACTION_VIEW 或 ACTION_SEND） */
     private fun handleExternalIntent(intent: Intent?) {
@@ -404,6 +432,16 @@ class MainActivity : Activity(), LifecycleOwner {
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        /* Android 13+ 通知权限：被拒绝时告诉页面，给出「去开启」入口 */
+        if (requestCode == 5204) {
+            val ok = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
+            if (!ok && ::webView.isInitialized) {
+                webView.post {
+                    try { webView.evaluateJavascript("window.__notifDenied && window.__notifDenied()", null) } catch (e: Throwable) {}
+                }
+            }
+            return
+        }
         if (requestCode != REQUEST_CAMERA) return
         val granted = grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED
         if (granted && (winkWanted || pendingCal)) {
@@ -912,6 +950,32 @@ class MainActivity : Activity(), LifecycleOwner {
         }
 
         @JavascriptInterface
+        fun notifPermissionState(): String {
+            return if (notifAllowed()) "granted" else "denied"
+        }
+
+        @JavascriptInterface
+        fun openNotifSettings(): Boolean {
+            return try {
+                val i = if (android.os.Build.VERSION.SDK_INT >= 26) {
+                    android.content.Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                        putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)
+                    }
+                } else {
+                    android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                        data = android.net.Uri.parse("package:" + packageName)
+                    }
+                }
+                i.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(i)
+                true
+            } catch (e: Throwable) {
+                android.util.Log.w("Update", "open notif settings failed", e)
+                false
+            }
+        }
+
+        @JavascriptInterface
         fun copyText(text: String): Boolean {
             return try {
                 val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
@@ -1270,6 +1334,17 @@ class MainActivity : Activity(), LifecycleOwner {
         }
     }
 
+    private fun appUpdatePendingIntent(requestCode: Int): PendingIntent {
+        return PendingIntent.getActivity(
+            this, requestCode,
+            android.content.Intent(this, MainActivity::class.java).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                putExtra("open_about", true)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
     private fun installPendingIntent(uriStr: String): PendingIntent {
         val i = android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
             setDataAndType(android.net.Uri.parse(uriStr), "application/vnd.android.package-archive")
@@ -1292,6 +1367,7 @@ class MainActivity : Activity(), LifecycleOwner {
             .setProgress(100, p, false)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
+            .setContentIntent(appUpdatePendingIntent(NOTIF_ID_PROGRESS))
             .setPriority(NotificationCompat.PRIORITY_LOW)
         try { NotificationManagerCompat.from(this).notify(NOTIF_ID_PROGRESS, b.build()) } catch (e: Throwable) {}
     }
@@ -1318,11 +1394,10 @@ class MainActivity : Activity(), LifecycleOwner {
         cancelProgressNotif()
         if (!notifAllowed()) return
         ensureUpdateChannels()
-        val open = PendingIntent.getActivity(
+        val open = appUpdatePendingIntent(NOTIF_ID_FAIL)
+        val retry = PendingIntent.getBroadcast(
             this, NOTIF_ID_FAIL,
-            android.content.Intent(this, MainActivity::class.java).apply {
-                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            },
+            android.content.Intent(this, UpdateRetryReceiver::class.java).apply { putExtra("retry_update", true) },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val b = NotificationCompat.Builder(this, NOTIF_CH_RESULT)
@@ -1332,6 +1407,7 @@ class MainActivity : Activity(), LifecycleOwner {
             .setStyle(NotificationCompat.BigTextStyle().bigText("下载失败：" + msg + "\n请连接加速器后重试。"))
             .setAutoCancel(true)
             .setContentIntent(open)
+            .addAction(0, "重试", retry)
             .setPriority(NotificationCompat.PRIORITY_DEFAULT)
         try { NotificationManagerCompat.from(this).notify(NOTIF_ID_FAIL, b.build()) } catch (e: Throwable) {}
     }

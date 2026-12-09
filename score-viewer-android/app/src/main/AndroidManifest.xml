@@ -55,6 +55,11 @@
             </intent-filter>
         </activity>
 
+        <!-- 更新失败通知里的「重试」按钮 -->
+        <receiver
+            android:name=".UpdateRetryReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
