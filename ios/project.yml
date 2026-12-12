@@ -11,6 +11,9 @@ targets:
     platform: iOS
     sources:
       - path: FlipScore
+    resources:
+      - path: WebAssets/Web
+        type: folder
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.flipscore.reader.ios
