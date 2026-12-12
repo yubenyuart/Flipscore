@@ -16,8 +16,24 @@ final class Bridge: NSObject, WKScriptMessageHandler {
             }
         case "log":
             if let text = body["text"] as? String { print("[JS] \(text)") }
+        case "jsError":
+            let text = (body["text"] as? String) ?? "unknown"
+            print("[JS ERROR] \(text)")
+            Bridge.presentAlert(title: "网页脚本错误", message: text)
         default:
             break
+        }
+    }
+
+    static func presentAlert(title: String, message: String) {
+        DispatchQueue.main.async {
+            guard let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
+                  let root = scene.windows.first(where: { $0.isKeyWindow })?.rootViewController else { return }
+            var top = root
+            while let presented = top.presentedViewController { top = presented }
+            let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "好", style: .default))
+            top.present(alert, animated: true)
         }
     }
 }
