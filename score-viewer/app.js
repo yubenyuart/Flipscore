@@ -9296,9 +9296,13 @@
     /* 进阅读器 / 回曲谱库时，都把「译」按钮状态和实际开关对齐：
        否则上次开着翻译退出后，图标会亮蓝但其实没生效 */
     try {
-      if (name !== 'reader') { termsOn = false; App.prefs.showTerms = false; }
-      syncTermsBtn();
+      /* 每次进入阅读器一律从「关」开始；只有用户亲手点「译」才亮蓝 */
+      termsOn = false;
+      App.prefs.showTerms = false;
+      clearTimeout(termScanTimer);
+      clearTerms();
       termsBusy(false);
+      syncTermsBtn();
     } catch (e) {}
     if (name === 'reader') balanceReaderBar();
     try { syncBarsForReader(); } catch (e) {}
@@ -9315,6 +9319,7 @@
   async function openDoc(id, origin) {
     var doc = findDoc(id);
     if (!doc) return;
+    try { termsOn = false; App.prefs.showTerms = false; syncTermsBtn(); termsBusy(false); } catch (e) {}
     if (App.selecting) return;
     /* 卡片是一次 tap，但手势层可能同时送出 click / touchend：
        以前会并发跑两遍 openDoc，两次 morph 互相抢同一个 clip-path 和 z-index，
@@ -9437,6 +9442,15 @@
 
   function closeReader() {
     if (App.view !== 'reader') return;
+    /* 退出阅读器立刻关翻译：按钮回白、标签清空 */
+    try {
+      termsOn = false;
+      App.prefs.showTerms = false;
+      clearTimeout(termScanTimer);
+      clearTerms();
+      termsBusy(false);
+      syncTermsBtn();
+    } catch (e) {}
     dropCovers();
     cancelTurn();
     closeOverview();
@@ -12001,6 +12015,14 @@
       }
       if (App.view === 'settings') { closeSettingsView(); return; }
       if (App.view === 'reader') {
+        try {
+          termsOn = false;
+          App.prefs.showTerms = false;
+          clearTimeout(termScanTimer);
+          clearTerms();
+          termsBusy(false);
+          syncTermsBtn();
+        } catch (e) {}
         dropCovers();
         cancelTurn();
         closeOverview();
