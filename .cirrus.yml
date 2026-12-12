@@ -17,9 +17,25 @@ task:
   package_script: |
     cd ios
     APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+    if [ -z "$APP" ]; then
+      echo "ERROR: FlipScore.app not found"
+      ls -la build/Build/Products/Release-iphoneos || true
+      exit 1
+    fi
+    echo "APP=$APP"
+    du -sh "$APP"
     mkdir -p out/Payload
+    rm -rf out/Payload/FlipScore.app
     cp -R "$APP" out/Payload/
+    echo "--- Payload size ---"
+    du -sh out/Payload/FlipScore.app
+    echo "--- app root contains ---"
+    ls out/Payload/FlipScore.app | head -40
+    echo "--- Web dir ---"
+    ls out/Payload/FlipScore.app/Web 2>/dev/null | head -20 || echo "Web dir missing!"
     cd out
-    zip -qry FlipScore-unsigned.ipa Payload
+    rm -f FlipScore-unsigned.ipa
+    /usr/bin/ditto -c -k --sequesterRsrc --keepParent Payload FlipScore-unsigned.ipa
+    ls -lh FlipScore-unsigned.ipa
   binary_artifacts:
     path: ios/out/FlipScore-unsigned.ipa
