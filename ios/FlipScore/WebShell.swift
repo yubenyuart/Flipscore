@@ -2,7 +2,7 @@ import SwiftUI
 import WebKit
 
 /// 把 score-viewer/ 网页层装进 WKWebView。
-/// 用自定义 scheme（flipscore://）读取打包资源，避免 file:// 在 iOS 上的限制。
+/// 通过本机回环 HTTP 加载打包资源，保证 WebView 存储（IndexedDB）可用。
 struct WebShell: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
@@ -40,4 +40,4 @@ struct WebShell: UIViewRepresentable {
 
 final class BridgeHolder {
     static var shared: Bridge?
-}\n
+}
