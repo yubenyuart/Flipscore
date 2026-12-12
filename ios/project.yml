@@ -1,0 +1,25 @@
+name: FlipScore
+options:
+  bundleIdPrefix: app.flipscore
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+targets:
+  FlipScore:
+    type: application
+    platform: iOS
+    sources:
+      - path: FlipScore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.flipscore.reader.ios
+        MARKETING_VERSION: "0.1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        INFOPLIST_FILE: Support/Info.plist
+        CODE_SIGNING_ALLOWED: NO
+        CODE_SIGNING_REQUIRED: NO
+        CODE_SIGN_IDENTITY: ""
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SWIFT_VERSION: "5.0"
+        ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS: NO
