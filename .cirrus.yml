@@ -1,0 +1,25 @@
+task:
+  name: FlipScore iOS (unsigned IPA)
+  macos_instance:
+    image: ghcr.io/cirruslabs/macos-sonoma-xcode:latest
+  install_script: brew install xcodegen
+  build_script: |
+    chmod +x ios/sync-web.sh
+    ./ios/sync-web.sh
+    cd ios
+    xcodegen generate
+    xcodebuild -project FlipScore.xcodeproj -scheme FlipScore \
+      -configuration Release -sdk iphoneos \
+      -destination 'generic/platform=iOS' \
+      -derivedDataPath build \
+      CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+      build
+  package_script: |
+    cd ios
+    APP=$(find build/Build/Products/Release-iphoneos -maxdepth 1 -name "*.app" | head -n 1)
+    mkdir -p out/Payload
+    cp -R "$APP" out/Payload/
+    cd out
+    zip -qry FlipScore-unsigned.ipa Payload
+  binary_artifacts:
+    path: ios/out/FlipScore-unsigned.ipa
