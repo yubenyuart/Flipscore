@@ -324,6 +324,12 @@
     var cur = document.documentElement.getAttribute('data-theme');
     document.documentElement.setAttribute('data-theme', next);
     syncThemeMeta(next);
+    /* 让原生状态栏/导航栏图标跟着明暗切换（浅色=白底深图标） */
+    try {
+      if (window.ScoreStand && typeof window.ScoreStand.setUiTheme === 'function') {
+        window.ScoreStand.setUiTheme(next === 'light');
+      }
+    } catch (e) {}
     if (!animate || !cur || cur === next || !MOTION_ON) return;
     // 切换主题时盖一层旧底色再淡出，避免整屏属性硬跳
     var veil = document.createElement('div');

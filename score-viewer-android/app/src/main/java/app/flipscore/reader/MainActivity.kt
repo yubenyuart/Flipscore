@@ -101,6 +101,10 @@ class MainActivity : Activity(), LifecycleOwner {
     private var calGo: Button? = null
     private var calStatus: TextView? = null
     private var calPreview: androidx.camera.view.PreviewView? = null
+    /* 应用内当前的浅色/深色（不是系统）：由网页 applyTheme 通过桥同步过来 */
+    private var appLight = false
+    /* 全屏深色界面（校准 / 内置浏览器）期间强制深色系统栏，避免浅色状态栏压在黑底上 */
+    private var darkBarsOverride = false
     /** 阅读器角落那个「只画线条」的人脸小窗（长按眼睛图标开关） */
     private var meshPanel: FrameLayout? = null
     private var meshView: FaceMeshView? = null
@@ -201,6 +205,7 @@ class MainActivity : Activity(), LifecycleOwner {
         applyWindowBackground()
         setContentView(R.layout.activity_main)
         try { androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false) } catch (e: Throwable) {}
+        appLight = !isSystemDark()
         loadHeadCal()
         loadVolumeTurn()
         webView = findViewById(R.id.webview)
@@ -359,7 +364,7 @@ class MainActivity : Activity(), LifecycleOwner {
         } catch (e: Throwable) {}
         try { webView.clearCache(true) } catch (e: Throwable) {}
         webView.addJavascriptInterface(ShareBridge(), "ScoreStand")
-        webView.loadUrl("file:///android_asset/index.html?sysdark=" + (if (isSystemDark()) "1" else "0") + "&v=202612120j")
+        webView.loadUrl("file:///android_asset/index.html?sysdark=" + (if (isSystemDark()) "1" else "0") + "&v=202612120k")
         handleExternalIntent(intent)
         pendingUpdateAction = readUpdateAction(intent)
         pendingSyncCancel = readSyncCancel(intent)
@@ -563,6 +568,13 @@ class MainActivity : Activity(), LifecycleOwner {
         } catch (e: Throwable) {}
     }
 
+    private fun effectiveLight(): Boolean = appLight && !darkBarsOverride
+
+    private fun syncBarsAppearance() {
+        applyWindowBackground()
+        applyBarsMode(barsMode)
+    }
+
     private fun isSystemDark(): Boolean {
         val mode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
         return mode == Configuration.UI_MODE_NIGHT_YES
@@ -570,7 +582,7 @@ class MainActivity : Activity(), LifecycleOwner {
 
     private fun applyWindowBackground() {
         /* 4.68 原样：深色 #000000 / 浅色 #F2F2F7，window / WebView / 状态栏 / 导航栏四处同色 */
-        val c = if (isSystemDark()) 0xFF000000.toInt() else 0xFFF2F2F7.toInt()
+        val c = if (effectiveLight()) 0xFFF2F2F7.toInt() else 0xFF000000.toInt()
         window.setBackgroundDrawable(ColorDrawable(c))
         if (::webView.isInitialized) webView.setBackgroundColor(c)
         window.statusBarColor = c
@@ -594,6 +606,16 @@ class MainActivity : Activity(), LifecycleOwner {
 
     /** 网页里的「分享」通过这个桥落到系统分享面板 */
     inner class ShareBridge {
+        /* 网页切深浅色时同步过来：状态栏图标和窗口底色跟着换，避免浅色下通知栏看不见 */
+        @android.webkit.JavascriptInterface
+        fun setUiTheme(light: Boolean) {
+            runOnUiThread {
+                appLight = light
+                applyWindowBackground()
+                applyBarsMode(barsMode)
+            }
+        }
+
         /* ---- 端上文字识别（给扫描件判语言用）----
            扫描版 PDF 没有文本层，pdf.js 抽不出字。网页把第一页上半部分
            栅格化成 JPEG 传过来，这里用 ML Kit 离线认一遍，把纯文本回给网页，
@@ -1650,6 +1672,8 @@ class MainActivity : Activity(), LifecycleOwner {
                         root.addView(box, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
                         browserPopup = popup
                         browserPopupRoot = box
+                        darkBarsOverride = true
+                        syncBarsAppearance()
                         true
                     } catch (e: Throwable) {
                         android.util.Log.w("Browser", "onCreateWindow failed", e)
@@ -1680,6 +1704,8 @@ class MainActivity : Activity(), LifecycleOwner {
             root.addView(overlay, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
             browserOverlay = overlay
             browserWeb = web
+            darkBarsOverride = true
+            syncBarsAppearance()
             /* 从右边插入进来 */
             try {
                 overlay.translationX = resources.displayMetrics.widthPixels.toFloat()
@@ -1699,6 +1725,8 @@ class MainActivity : Activity(), LifecycleOwner {
         } catch (e: Throwable) {}
         browserPopup = null
         browserPopupRoot = null
+        darkBarsOverride = browserOverlay != null
+        syncBarsAppearance()
     }
 
     private fun hideAppBrowser() {
@@ -1711,6 +1739,8 @@ class MainActivity : Activity(), LifecycleOwner {
         browserOverlay = null
         browserWeb = null
         browserTitle = null
+        darkBarsOverride = false
+        syncBarsAppearance()
     }
 
     private fun guessFileName(url: String, disposition: String?, mime: String?): String {
@@ -2492,9 +2522,13 @@ class MainActivity : Activity(), LifecycleOwner {
                     .withEndAction {
                         v.visibility = View.GONE
                         v.translationX = 0f
+                        darkBarsOverride = false
+                        syncBarsAppearance()
                     }.start()
             } catch (e: Throwable) {
                 v.visibility = View.GONE
+                darkBarsOverride = false
+                syncBarsAppearance()
             }
         }
     }
@@ -3034,6 +3068,11 @@ class MainActivity : Activity(), LifecycleOwner {
                     controller.show(WindowInsets.Type.statusBars() or WindowInsets.Type.navigationBars())
                     controller.systemBarsBehavior = WindowInsetsController.BEHAVIOR_DEFAULT
                 }
+                /* 浅色模式：状态栏白底 + 深色图标；深色模式：黑底 + 浅色图标 */
+                controller.setSystemBarsAppearance(
+                    if (effectiveLight()) (WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS) else 0,
+                    WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS or WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+                )
             }
         } else {
             @Suppress("DEPRECATION")
@@ -3042,6 +3081,8 @@ class MainActivity : Activity(), LifecycleOwner {
                     or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
                     or (if (immersive) View.SYSTEM_UI_FLAG_HIDE_NAVIGATION else 0)
                     or (if (immersive) View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY else 0)
+                    or (if (effectiveLight()) View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR else 0)
+                    or (if (effectiveLight() && Build.VERSION.SDK_INT >= 26) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0)
                 )
         }
     }
