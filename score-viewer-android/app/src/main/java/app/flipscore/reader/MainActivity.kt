@@ -165,6 +165,7 @@ class MainActivity : Activity(), LifecycleOwner {
     }
 
     private var pendingUpdateAction: String? = null
+    private var pendingSyncCancel = false
 
     private fun readUpdateAction(intent: Intent?): String? {
         if (intent == null) return null
@@ -183,6 +184,15 @@ class MainActivity : Activity(), LifecycleOwner {
         }
         if (!::webView.isInitialized) return
         webView.post { try { webView.evaluateJavascript(js, null) } catch (e: Throwable) {} }
+    }
+
+    private fun readSyncCancel(intent: Intent?): Boolean {
+        return intent != null && intent.getBooleanExtra("cancel_sync", false)
+    }
+
+    private fun runSyncCancel() {
+        if (!::webView.isInitialized) return
+        webView.post { try { webView.evaluateJavascript("window.__cancelSync && window.__cancelSync()", null) } catch (e: Throwable) {} }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -260,6 +270,7 @@ class MainActivity : Activity(), LifecycleOwner {
                 webReady = true
                 flushPendingExternal()
                 pendingUpdateAction?.let { act -> pendingUpdateAction = null; runUpdateAction(act) }
+                if (pendingSyncCancel) { pendingSyncCancel = false; runSyncCancel() }
             }
         }
 
@@ -348,9 +359,10 @@ class MainActivity : Activity(), LifecycleOwner {
         } catch (e: Throwable) {}
         try { webView.clearCache(true) } catch (e: Throwable) {}
         webView.addJavascriptInterface(ShareBridge(), "ScoreStand")
-        webView.loadUrl("file:///android_asset/index.html?sysdark=" + (if (isSystemDark()) "1" else "0") + "&v=20261210i")
+        webView.loadUrl("file:///android_asset/index.html?sysdark=" + (if (isSystemDark()) "1" else "0") + "&v=202612120j")
         handleExternalIntent(intent)
         pendingUpdateAction = readUpdateAction(intent)
+        pendingSyncCancel = readSyncCancel(intent)
         hideSystemUI()
         lifecycleRegistry.currentState = Lifecycle.State.CREATED
     }
@@ -362,6 +374,9 @@ class MainActivity : Activity(), LifecycleOwner {
         val action = readUpdateAction(intent)
         if (action != null) {
             if (webReady) runUpdateAction(action) else pendingUpdateAction = action
+        }
+        if (readSyncCancel(intent)) {
+            if (webReady) runSyncCancel() else pendingSyncCancel = true
         }
     }
 
@@ -1033,6 +1048,49 @@ class MainActivity : Activity(), LifecycleOwner {
         }
 
         @JavascriptInterface
+        fun httpGet(url: String): String {
+            val id = java.util.UUID.randomUUID().toString()
+            httpExec.execute {
+                var ok = true
+                var payload = ""
+                try {
+                    payload = httpGetText(url)
+                } catch (e: Throwable) {
+                    ok = false
+                    payload = e.message ?: "网络请求失败"
+                    android.util.Log.w("HttpGet", "failed: $url", e)
+                }
+                val js = "window.__httpDone && window.__httpDone(" +
+                    org.json.JSONObject.quote(id) + "," + ok + "," + org.json.JSONObject.quote(payload) + ")"
+                webView.post { try { webView.evaluateJavascript(js, null) } catch (e: Throwable) {} }
+            }
+            return id
+        }
+
+        @JavascriptInterface
+        fun openBrowser(url: String) {
+            runOnUiThread { showAppBrowser(url) }
+        }
+
+        @JavascriptInterface
+        fun closeBrowser() {
+            runOnUiThread { hideAppBrowser() }
+        }
+
+        @JavascriptInterface
+        fun syncProgress(pct: Int, text: String) {
+            runOnUiThread {
+                requestNotifPermissionOnce()
+                showSyncProgressNotif(pct, text)
+            }
+        }
+
+        @JavascriptInterface
+        fun syncProgressDone() {
+            runOnUiThread { cancelSyncNotif() }
+        }
+
+        @JavascriptInterface
         fun notifPermissionState(): String {
             return if (notifAllowed()) "granted" else "denied"
         }
@@ -1391,6 +1449,315 @@ class MainActivity : Activity(), LifecycleOwner {
         }
     }
 
+    /* ---------------- 应用内轻量浏览器 / IMSLP 下载导入 ---------------- */
+    private val BROWSER_UA = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+    private fun httpGetText(url: String): String {
+        val req = okhttp3.Request.Builder().url(url)
+            .header("User-Agent", BROWSER_UA)
+            .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
+            .build()
+        val call = davClient.newCall(req)
+        davCurrentCall = call
+        call.execute().use { resp ->
+            if (!resp.isSuccessful) throw RuntimeException("HTTP " + resp.code)
+            return resp.body?.string() ?: ""
+        }
+    }
+
+    private fun dpPx(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    /** 当前窗口顶部系统栏（状态栏）高度；沉浸式时返回 0 */
+    private fun topInset(): Int {
+        return try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                val ins = window?.decorView?.rootWindowInsets
+                if (ins != null) {
+                    val sb = ins.getInsets(android.view.WindowInsets.Type.statusBars()).top
+                    if (sb > 0) return sb
+                    return ins.getInsets(android.view.WindowInsets.Type.displayCutout()).top
+                }
+            }
+            val id = resources.getIdentifier("status_bar_height", "dimen", "android")
+            if (id > 0) resources.getDimensionPixelSize(id) else 0
+        } catch (e: Throwable) { 0 }
+    }
+
+    private fun showAppBrowser(url: String) {
+        try {
+            if (browserOverlay != null) {
+                browserWeb?.loadUrl(url)
+                return
+            }
+            val root = findViewById<ViewGroup>(android.R.id.content) ?: return
+            val overlay = android.widget.FrameLayout(this)
+            overlay.setBackgroundColor(0xFF000000.toInt())
+
+            val bar = android.widget.LinearLayout(this)
+            bar.orientation = android.widget.LinearLayout.HORIZONTAL
+            bar.gravity = android.view.Gravity.CENTER_VERTICAL
+            bar.setBackgroundColor(0xFF111114.toInt())
+            bar.setPadding(dpPx(8), dpPx(6), dpPx(8), dpPx(6))
+            val close = TextView(this)
+            close.text = "‹ 返回"
+            close.setTextColor(0xFFFFFFFF.toInt())
+            close.textSize = 15f
+            close.isSingleLine = true
+            close.setPadding(dpPx(10), 0, dpPx(10), 0)
+            close.gravity = android.view.Gravity.CENTER_VERTICAL
+            close.layoutParams = android.widget.LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            close.setOnClickListener { hideAppBrowser() }
+            val title = TextView(this)
+            title.text = "点击预览图进行下载"
+            title.setTextColor(0xFFB9B9C0.toInt())
+            title.textSize = 13f
+            title.isSingleLine = true
+            title.gravity = android.view.Gravity.CENTER
+            title.setPadding(dpPx(8), 0, dpPx(8), 0)
+            title.layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            val sysBtn = android.widget.ImageView(this)
+            sysBtn.setImageResource(app.flipscore.reader.R.drawable.ic_safari)
+            sysBtn.contentDescription = "在浏览器中打开"
+            sysBtn.scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
+            sysBtn.setPadding(dpPx(8), dpPx(6), dpPx(8), dpPx(6))
+            sysBtn.layoutParams = android.widget.LinearLayout.LayoutParams(dpPx(52), ViewGroup.LayoutParams.MATCH_PARENT)
+            sysBtn.setOnClickListener {
+                try {
+                    val cur = browserWeb?.url ?: return@setOnClickListener
+                    startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(cur)))
+                } catch (e: Throwable) {
+                    android.widget.Toast.makeText(this@MainActivity, "没有可用浏览器", android.widget.Toast.LENGTH_SHORT).show()
+                }
+            }
+            bar.addView(close)
+            bar.addView(title)
+            bar.addView(sysBtn)
+            browserTitle = title
+
+            val web = WebView(this)
+            web.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                cacheMode = WebSettings.LOAD_DEFAULT
+                userAgentString = BROWSER_UA
+                setSupportZoom(true)
+                builtInZoomControls = true
+                displayZoomControls = false
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                /* 人机验证（IMSLP Bot Check）常通过弹窗/新窗口打开，必须支持多窗口 */
+                setSupportMultipleWindows(true)
+                javaScriptCanOpenWindowsAutomatically = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+            }
+            try {
+                val cm = android.webkit.CookieManager.getInstance()
+                cm.setAcceptCookie(true)
+                cm.setAcceptThirdPartyCookies(web, true)
+            } catch (e: Throwable) {}
+            web.webChromeClient = object : WebChromeClient() {
+                override fun onReceivedTitle(view: WebView?, t: String?) { /* 顶栏用固定提示，不显示网页标题 */ }
+                override fun onConsoleMessage(msg: android.webkit.ConsoleMessage?): Boolean {
+                    android.util.Log.i("BrowserJS", (msg?.message() ?: "") + " @" + (msg?.lineNumber() ?: 0))
+                    return true
+                }
+                /* 验证弹窗/新窗口：新建一个隐藏 WebView 接住 URL，再塞回主浏览器 */
+                override fun onCreateWindow(
+                    view: WebView?, isDialog: Boolean, isUserGesture: Boolean,
+                    resultMsg: android.os.Message?
+                ): Boolean {
+                    return try {
+                        val popup = WebView(this@MainActivity)
+                        popup.settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            databaseEnabled = true
+                            userAgentString = BROWSER_UA
+                            setSupportMultipleWindows(true)
+                            javaScriptCanOpenWindowsAutomatically = true
+                        }
+                        popup.webChromeClient = object : WebChromeClient() {
+                            override fun onConsoleMessage(msg: android.webkit.ConsoleMessage?): Boolean {
+                                android.util.Log.i("BrowserJS", "[popup] " + (msg?.message() ?: ""))
+                                return true
+                            }
+                            override fun onCloseWindow(w: WebView?) {
+                                android.util.Log.i("Browser", "popup window.close")
+                                hideBrowserPopup()
+                            }
+                            override fun onReceivedTitle(v: WebView?, t: String?) {
+                                browserTitle?.text = t ?: browserTitle?.text
+                            }
+                        }
+                        popup.webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(v: WebView?, request: android.webkit.WebResourceRequest?): Boolean {
+                                android.util.Log.i("Browser", "popup nav: " + (request?.url?.toString() ?: ""))
+                                return false
+                            }
+                        }
+                        popup.setDownloadListener { downloadUrl, _, contentDisposition, mimeType, _ ->
+                            val name = guessFileName(downloadUrl, contentDisposition, mimeType)
+                            android.widget.Toast.makeText(this@MainActivity, "正在下载：" + name, android.widget.Toast.LENGTH_SHORT).show()
+                            httpExec.execute { downloadToCacheAndImport(downloadUrl, name) }
+                        }
+                        val transport = resultMsg?.obj as? WebView.WebViewTransport
+                        if (transport == null) { popup.destroy(); return false }
+                        transport.webView = popup
+                        resultMsg.sendToTarget()
+
+                        /* 把验证弹窗放进全屏浮层（不抢主浏览器），window.close() 时只关它 */
+                        val root = findViewById<ViewGroup>(android.R.id.content) ?: return true
+                        val box = android.widget.FrameLayout(this@MainActivity)
+                        box.setBackgroundColor(0xFFFFFFFF.toInt())
+                        val bar = android.widget.LinearLayout(this@MainActivity)
+                        bar.orientation = android.widget.LinearLayout.HORIZONTAL
+                        bar.gravity = android.view.Gravity.CENTER_VERTICAL
+                        bar.setBackgroundColor(0xFF111114.toInt())
+                        bar.setPadding(dpPx(8), dpPx(6), dpPx(8), dpPx(6))
+                        val label = TextView(this@MainActivity)
+                        label.text = "人机验证"
+                        label.setTextColor(0xFFFFFFFF.toInt())
+                        label.textSize = 14f
+                        label.setPadding(dpPx(10), dpPx(10), 0, dpPx(10))
+                        label.layoutParams = android.widget.LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                        val close = TextView(this@MainActivity)
+                        close.text = "关闭"
+                        close.setTextColor(0xFFFFFFFF.toInt())
+                        close.textSize = 15f
+                        close.setPadding(dpPx(14), dpPx(10), dpPx(14), dpPx(10))
+                        close.setOnClickListener { hideBrowserPopup() }
+                        val sys2 = TextView(this@MainActivity)
+                        sys2.text = "浏览器打开"
+                        sys2.setTextColor(0xFF7AB8FF.toInt())
+                        sys2.textSize = 13f
+                        sys2.setPadding(dpPx(10), dpPx(10), dpPx(10), dpPx(10))
+                        sys2.setOnClickListener {
+                            try {
+                                val u = browserPopup?.url ?: return@setOnClickListener
+                                startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(u)))
+                            } catch (e: Throwable) {}
+                        }
+                        bar.addView(label); bar.addView(sys2); bar.addView(close)
+                        val pTop = topInset()
+                        bar.setPadding(dpPx(8), pTop + dpPx(6), dpPx(8), dpPx(6))
+                        val wlp = android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                        wlp.topMargin = dpPx(46) + pTop
+                        box.addView(popup, wlp)
+                        box.addView(bar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dpPx(46) + pTop))
+                        root.addView(box, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+                        browserPopup = popup
+                        browserPopupRoot = box
+                        true
+                    } catch (e: Throwable) {
+                        android.util.Log.w("Browser", "onCreateWindow failed", e)
+                        false
+                    }
+                }
+            }
+            web.webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView?, req: android.webkit.WebResourceRequest?): Boolean {
+                    android.util.Log.i("Browser", "nav: " + (req?.url?.toString() ?: ""))
+                    return false
+                }
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    android.util.Log.i("Browser", "finished: " + (url ?: ""))
+                }
+            }
+            web.setDownloadListener { downloadUrl, _, contentDisposition, mimeType, _ ->
+                val name = guessFileName(downloadUrl, contentDisposition, mimeType)
+                android.widget.Toast.makeText(this, "正在下载：" + name, android.widget.Toast.LENGTH_SHORT).show()
+                httpExec.execute { downloadToCacheAndImport(downloadUrl, name) }
+            }
+            val top = topInset()
+            bar.setPadding(dpPx(8), top + dpPx(6), dpPx(8), dpPx(6))
+            val wlp = android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            wlp.topMargin = dpPx(46) + top
+            overlay.addView(web, wlp)
+            overlay.addView(bar, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dpPx(46) + top))
+            root.addView(overlay, android.widget.FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            browserOverlay = overlay
+            browserWeb = web
+            /* 从右边插入进来 */
+            try {
+                overlay.translationX = resources.displayMetrics.widthPixels.toFloat()
+                overlay.animate().translationX(0f).setDuration(320L)
+                    .setInterpolator(android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f)).start()
+            } catch (e: Throwable) {}
+            web.loadUrl(url)
+        } catch (e: Throwable) {
+            android.util.Log.w("Browser", "open failed", e)
+        }
+    }
+
+    private fun hideBrowserPopup() {
+        try {
+            browserPopupRoot?.let { box -> (box.parent as? ViewGroup)?.removeView(box) }
+            browserPopup?.let { try { it.stopLoading(); it.destroy() } catch (e: Throwable) {} }
+        } catch (e: Throwable) {}
+        browserPopup = null
+        browserPopupRoot = null
+    }
+
+    private fun hideAppBrowser() {
+        try {
+            val ov = browserOverlay ?: return
+            (ov.parent as? ViewGroup)?.removeView(ov)
+            browserWeb?.let { try { it.stopLoading(); it.destroy() } catch (e: Throwable) {} }
+        } catch (e: Throwable) {}
+        hideBrowserPopup()
+        browserOverlay = null
+        browserWeb = null
+        browserTitle = null
+    }
+
+    private fun guessFileName(url: String, disposition: String?, mime: String?): String {
+        var name = ""
+        try {
+            disposition?.let { d ->
+                val m = Regex("filename\\*?=(?:UTF-8'')?\"?([^\";]+)").find(d)
+                if (m != null) name = java.net.URLDecoder.decode(m.groupValues[1], "UTF-8")
+            }
+        } catch (e: Throwable) {}
+        if (name.isBlank()) {
+            name = try { url.substringBefore('?').substringAfterLast('/') } catch (e: Throwable) { "score" }
+        }
+        if (!name.lowercase().endsWith(".pdf")) {
+            name = (if (mime?.contains("pdf") == true || url.contains(".pdf")) name.substringBeforeLast('.') else name) + ".pdf"
+        }
+        return name.replace(Regex("[\\/:*?\"<>|]"), "_").take(80)
+    }
+
+    private fun downloadToCacheAndImport(url: String, fileName: String) {
+        try {
+            val req = okhttp3.Request.Builder().url(url)
+                .header("User-Agent", BROWSER_UA)
+                .build()
+            val call = davClient.newCall(req)
+            davCurrentCall = call
+            call.execute().use { resp ->
+                if (!resp.isSuccessful) throw RuntimeException("HTTP " + resp.code)
+                val bytes = resp.body?.bytes() ?: ByteArray(0)
+                if (bytes.isEmpty()) throw RuntimeException("空文件")
+                if (bytes.size > 30 * 1024 * 1024) throw RuntimeException("文件超过 30MB")
+                val b64 = android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP)
+                val js = "window.__importImslpPdf && window.__importImslpPdf(" +
+                    org.json.JSONObject.quote(fileName) + "," + org.json.JSONObject.quote(b64) + ")"
+                runOnUiThread {
+                    hideAppBrowser()
+                    webView.post { try { webView.evaluateJavascript(js, null) } catch (e: Throwable) {} }
+                }
+            }
+        } catch (e: Throwable) {
+            android.util.Log.w("Imslp", "download failed", e)
+            runOnUiThread {
+                android.widget.Toast.makeText(this, "下载失败：" + (e.message ?: "未知错误"), android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     /* ============ 检查更新 / 下载 APK ============ */
     private val UPDATE_REPO = "Yubenyuart/Flipscore"
     private val UPDATE_API = "https://api.github.com/repos/$UPDATE_REPO/releases/latest"
@@ -1505,6 +1872,55 @@ class MainActivity : Activity(), LifecycleOwner {
 
     private fun cancelProgressNotif() {
         try { NotificationManagerCompat.from(this).cancel(NOTIF_ID_PROGRESS) } catch (e: Throwable) {}
+    }
+
+    /* ---------- NAS 同步进度通知（后台看进度，不占前台） ---------- */
+    private val NOTIF_CH_SYNC = "flipscore_sync_progress"
+    private val NOTIF_ID_SYNC = 5301
+
+    private fun ensureSyncChannel() {
+        if (android.os.Build.VERSION.SDK_INT < 26) return
+        val mgr = getSystemService(NotificationManager::class.java) ?: return
+        if (mgr.getNotificationChannel(NOTIF_CH_SYNC) == null) {
+            val ch = NotificationChannel(NOTIF_CH_SYNC, "NAS 同步进度", NotificationManager.IMPORTANCE_LOW)
+            ch.description = "同步曲谱时显示进度"
+            ch.setShowBadge(false)
+            ch.setSound(null, null)
+            mgr.createNotificationChannel(ch)
+        }
+    }
+
+    private fun showSyncProgressNotif(pct: Int, text: String) {
+        if (!notifAllowed()) return
+        ensureSyncChannel()
+        val p = pct.coerceIn(0, 100)
+        val open = PendingIntent.getActivity(
+            this, NOTIF_ID_SYNC,
+            android.content.Intent(this, MainActivity::class.java).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK or android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val cancel = PendingIntent.getBroadcast(
+            this, NOTIF_ID_SYNC,
+            android.content.Intent(this, SyncCancelReceiver::class.java).apply { putExtra("cancel_sync", true) },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val b = NotificationCompat.Builder(this, NOTIF_CH_SYNC)
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setContentTitle("正在同步 NAS 曲谱")
+            .setContentText(if (p < 100) "已完成 $p% · " + text else text)
+            .setProgress(100, p, false)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(open)
+            .addAction(0, "取消", cancel)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+        try { NotificationManagerCompat.from(this).notify(NOTIF_ID_SYNC, b.build()) } catch (e: Throwable) {}
+    }
+
+    private fun cancelSyncNotif() {
+        try { NotificationManagerCompat.from(this).cancel(NOTIF_ID_SYNC) } catch (e: Throwable) {}
     }
 
     private fun showDoneNotif(uriStr: String) {
@@ -1951,8 +2367,8 @@ class MainActivity : Activity(), LifecycleOwner {
     private fun showCalibration() {
         runOnUiThread {
             if (calView == null) {
+                /* 校准页就是整屏黑底：不显示相机画面，也不会透出底下的设置文字 */
                 val root = FrameLayout(this).apply { setBackgroundColor(0xFF000000.toInt()) }
-                /* 不再把相机预览搬进来（已不显示画面），只留黑色背景 + 线条人脸 */
                 calGuide = CalGuideView()
                 root.addView(calGuide, FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
@@ -2039,7 +2455,17 @@ class MainActivity : Activity(), LifecycleOwner {
                     FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT
                 ))
             }
-            calView?.visibility = View.VISIBLE
+            val vv = calView ?: return@runOnUiThread
+            /* 每次打开都重新滑入（第一次之后 calView 已存在，不能只在创建时做动画） */
+            try {
+                val wpx = resources.displayMetrics.widthPixels.toFloat()
+                val itp = android.view.animation.PathInterpolator(0.22f, 1f, 0.36f, 1f)
+                vv.translationX = wpx
+                vv.visibility = View.VISIBLE
+                vv.animate().translationX(0f).setDuration(340L).setInterpolator(itp).start()
+            } catch (e: Throwable) {
+                vv.visibility = View.VISIBLE
+            }
             /* 别再写"保持不动，会自动开始"——那是 4.68 旧流程的残留，自动开始早被删了，
                现在是必须点「开始」。第一次进入时相机还没起来（引擎是异步创建的），
                阶段推送会落在空引擎上，所以才出现"只显示一句话、没有按钮"的死页。
@@ -2058,7 +2484,18 @@ class MainActivity : Activity(), LifecycleOwner {
 
     private fun hideCalibration() {
         runOnUiThread {
-            calView?.visibility = View.GONE
+            val v = calView ?: return@runOnUiThread
+            try {
+                val w = resources.displayMetrics.widthPixels.toFloat()
+                val itp = android.view.animation.PathInterpolator(0.45f, 0f, 0.25f, 1f)
+                v.animate().translationX(w).setDuration(300L).setInterpolator(itp)
+                    .withEndAction {
+                        v.visibility = View.GONE
+                        v.translationX = 0f
+                    }.start()
+            } catch (e: Throwable) {
+                v.visibility = View.GONE
+            }
         }
     }
 
@@ -2122,7 +2559,9 @@ class MainActivity : Activity(), LifecycleOwner {
         my: (Float) -> Float,
         paint: Paint
     ) {
-        for (ids in FACE_CHAINS) {
+        FACE_CHAINS.forEachIndexed { idx, ids ->
+            /* 5、6 是鼻梁/鼻翼网格：太密，换成下面的「短竖线 + 鼻底」简笔鼻子 */
+            if (idx == 5 || idx == 6) return@forEachIndexed
             val path = android.graphics.Path()
             var started = false
             for (id in ids) {
@@ -2132,6 +2571,15 @@ class MainActivity : Activity(), LifecycleOwner {
                 if (!started) { path.moveTo(x, y); started = true } else path.lineTo(x, y)
             }
             if (started) canvas.drawPath(path, paint)
+        }
+        /* 简笔鼻子（方案 C）：鼻梁一小段竖线 + 鼻底一小段横线 */
+        if (lm.size > 327) {
+            val bx = mx(lm[6].x()); val by = my(lm[6].y())
+            val tx = mx(lm[4].x()); val ty = my(lm[4].y())
+            canvas.drawLine(bx, by, tx, ty, paint)
+            val baseY = ty + resources.displayMetrics.density * 1.6f
+            val w = maxOf(resources.displayMetrics.density * 7f, Math.abs(mx(lm[327].x()) - mx(lm[98].x())) * 0.42f)
+            canvas.drawLine(tx - w / 2f, baseY, tx + w / 2f, baseY, paint)
         }
     }
 
@@ -2269,17 +2717,25 @@ class MainActivity : Activity(), LifecycleOwner {
             lm = list; iw = w; ih = h; invalidate()
         }
         private fun dpf(v: Float) = v * resources.displayMetrics.density
+        /* 线稿人脸整体缩放：圆圈大小不变，只把里面这张脸画小一点 */
+        private val wireScale = 0.58f
+
         private fun mapX(nx: Float): Float {
             if (iw <= 0 || ih <= 0 || width == 0 || height == 0) return nx * width
             val scale = maxOf(width.toFloat() / iw, height.toFloat() / ih)
             val dw = iw * scale
-            return (width - dw) / 2f + (1f - nx) * dw
+            val base = (width - dw) / 2f + (1f - nx) * dw
+            val cxp = width / 2f
+            return cxp + (base - cxp) * wireScale
         }
         private fun mapY(ny: Float): Float {
             if (iw <= 0 || ih <= 0 || width == 0 || height == 0) return ny * height
             val scale = maxOf(width.toFloat() / iw, height.toFloat() / ih)
             val dh = ih * scale
-            return (height - dh) / 2f + ny * dh
+            val base = (height - dh) / 2f + ny * dh
+            /* 人脸线稿以圆圈中心为基准缩放（圆圈 cy = 0.38h） */
+            val cyp = height * 0.38f
+            return cyp + (base - cyp) * wireScale
         }
 
         override fun onDraw(canvas: Canvas) {
@@ -2287,8 +2743,8 @@ class MainActivity : Activity(), LifecycleOwner {
             /* 圆圈只是**视觉引导**，不参与判定（判定看 yaw/pitch/贴边/形状一致性）。
                0.33 在 1168 宽的屏上直径只有 770px，脸稍大就顶出圆圈，容易让人以为没对准，
                所以放大到 0.42。 */
-            val r = minOf(w, h) * 0.42f
-            val cx = w / 2f; val cy = h * 0.42f
+            val r = minOf(w, h) * 0.30f
+            val cx = w / 2f; val cy = h * 0.38f
             canvas.saveLayer(0f, 0f, w, h, null)
             canvas.drawRect(0f, 0f, w, h, dim)
             dim.xfermode = android.graphics.PorterDuffXfermode(android.graphics.PorterDuff.Mode.CLEAR)
@@ -2306,10 +2762,6 @@ class MainActivity : Activity(), LifecycleOwner {
             /* 校准界面也是纯线条：脸廓/眉/眼/鼻/唇/耳 */
             line.strokeWidth = dpf(1.8f)
             drawFaceWire(canvas, lm, ::mapX, ::mapY, line)
-            irisPaint.strokeWidth = dpf(2f)
-            drawIris(canvas, lm, ::mapX, ::mapY, irisPaint)
-            val tip = lm[4]
-            canvas.drawCircle(mapX(tip.x()), mapY(tip.y()), dpf(3f), dot)
         }
     }
 
@@ -2532,6 +2984,15 @@ class MainActivity : Activity(), LifecycleOwner {
        有就关掉那一层（菜单、弹窗、面板、抽屉…），一层层退；
        全关完了才走原来的逻辑（阅读器 → 曲谱库 → 退出）。 */
     override fun onBackPressed() {
+        if (calView != null && calView?.visibility == View.VISIBLE) {
+            try { blinkEngine?.cancelCalibration() } catch (e: Throwable) {}
+            winkWanted = false
+            stopWink()
+            hideCalibration()
+            return
+        }
+        if (browserPopupRoot != null) { hideBrowserPopup(); return }
+        if (browserOverlay != null) { hideAppBrowser(); return }
         if (!::webView.isInitialized) { super.onBackPressed(); return }
         webView.evaluateJavascript(
             "window.__backPressed ? (window.__backPressed() ? '1' : '0') : '0'"
@@ -2548,6 +3009,14 @@ class MainActivity : Activity(), LifecycleOwner {
     }
 
     @Volatile private var barsMode = "normal"
+
+    /* ---------- 应用内轻量浏览器（IMSLP 在线搜谱） ---------- */
+    private val httpExec = java.util.concurrent.Executors.newFixedThreadPool(3)
+    private var browserOverlay: android.widget.FrameLayout? = null
+    private var browserWeb: WebView? = null
+    private var browserTitle: TextView? = null
+    private var browserPopup: WebView? = null
+    private var browserPopupRoot: android.widget.FrameLayout? = null
 
     private fun hideSystemUI() { applyBarsMode(barsMode) }
 

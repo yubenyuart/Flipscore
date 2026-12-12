@@ -74,7 +74,7 @@
 
   var App = {
     /* 发版时改这里；导出诊断日志、关于弹窗都读它 */
-    version: '5.1.47',
+    version: '5.2.0',
     docs: [],
     folders: [],
     view: 'library',
@@ -1109,6 +1109,138 @@
   }
 
   /* 从内存里的字节建一本书（导入文件、从 NAS 下载都走这里） */
+  /* ---------------- 曲名标准化：常见古典曲目的通行中文译名 ----------------
+     只用「大多数人公认」的叫法；拿不准就不改，保留原名。 */
+  var STD_NUM = ['零','一','二','三','四','五','六','七','八','九','十','十一','十二','十三','十四','十五','十六','十七','十八','十九','二十','二十一','二十二','二十三','二十四'];
+  function cnNum(n) {
+    var i = parseInt(n, 10);
+    if (!i || i < 0) return '';
+    if (i < STD_NUM.length) return STD_NUM[i];
+    return String(i);
+  }
+  /* c: 作曲家关键词（英文/中文都行）；re: 作品名匹配；z: 生成中文名 */
+  var STD_RULES = [
+    { c: ['liszt','李斯特'], re: /transcendental|超技|超级练习曲/i, z: function () { return '超技练习曲'; } },
+    { c: ['liszt','李斯特'], re: /paganini|帕格尼尼/i, z: function () { return '帕格尼尼大练习曲'; } },
+    { c: ['liszt','李斯特'], re: /hungarian rhapsod(?:y|ies)\s*(?:no\.?\s*)?(\d+)?/i, z: function (m) { return (m[1] ? '第' + cnNum(m[1]) + ' ' : '') + '匈牙利狂想曲'; } },
+    { c: ['liszt','李斯特'], re: /liebestr(?:aum|äume)|爱之梦/i, z: function () { return '爱之梦'; } },
+    { c: ['liszt','李斯特'], re: /campanella|钟声|^钟$/i, z: function () { return '钟'; } },
+    { c: ['liszt','李斯特'], re: /piano concerto\s*(?:no\.?\s*)?(\d)?/i, z: function (m) { return '第' + cnNum(m[1] || '1') + '钢琴协奏曲'; } },
+    { c: ['liszt','李斯特'], re: /sonata in b minor|b小调.*奏鸣曲/i, z: function () { return 'b小调钢琴奏鸣曲'; } },
+    { c: ['liszt','李斯特'], re: /ann(?:é|e)es de p(?:è|e)lerinage|旅游岁月|巡礼之年/i, z: function () { return '旅游岁月'; } },
+    { c: ['liszt','李斯特'], re: /totentanz|死之舞/i, z: function () { return '死之舞'; } },
+    { c: ['liszt','李斯特'], re: /mephisto|梅菲斯特/i, z: function () { return '梅菲斯特圆舞曲'; } },
+    { c: ['liszt','李斯特'], re: /consolations?|安慰曲/i, z: function () { return '安慰曲'; } },
+    { c: ['beethoven','贝多芬'], re: /symphony\s*(?:no\.?\s*)?5|第五交响曲/i, z: function () { return '第五交响曲「命运」'; } },
+    { c: ['beethoven','贝多芬'], re: /symphony\s*(?:no\.?\s*)?9|第九交响曲/i, z: function () { return '第九交响曲「合唱」'; } },
+    { c: ['beethoven','贝多芬'], re: /symphony\s*(?:no\.?\s*)?3|第三交响曲/i, z: function () { return '第三交响曲「英雄」'; } },
+    { c: ['beethoven','贝多芬'], re: /symphony\s*(?:no\.?\s*)?6|第六交响曲/i, z: function () { return '第六交响曲「田园」'; } },
+    { c: ['beethoven','贝多芬'], re: /piano sonata\s*(?:no\.?\s*)?14|月光/i, z: function () { return '第十四钢琴奏鸣曲「月光」'; } },
+    { c: ['beethoven','贝多芬'], re: /piano sonata\s*(?:no\.?\s*)?8|悲怆/i, z: function () { return '第八钢琴奏鸣曲「悲怆」'; } },
+    { c: ['beethoven','贝多芬'], re: /piano sonata\s*(?:no\.?\s*)?23|热情/i, z: function () { return '第二十三钢琴奏鸣曲「热情」'; } },
+    { c: ['beethoven','贝多芬'], re: /piano concerto\s*(?:no\.?\s*)?5|皇帝/i, z: function () { return '第五钢琴协奏曲「皇帝」'; } },
+    { c: ['beethoven','贝多芬'], re: /f(?:ü|u)r elise|致爱丽丝/i, z: function () { return '致爱丽丝'; } },
+    { c: ['chopin','肖邦'], re: /nocturne/i, z: function () { return '夜曲'; } },
+    { c: ['chopin','肖邦'], re: /etudes?|练习曲/i, z: function () { return '练习曲'; } },
+    { c: ['chopin','肖邦'], re: /pr(?:e|é)ludes?|前奏曲/i, z: function () { return '前奏曲'; } },
+    { c: ['chopin','肖邦'], re: /waltz|圆舞曲/i, z: function () { return '圆舞曲'; } },
+    { c: ['chopin','肖邦'], re: /ballade|叙事曲/i, z: function () { return '叙事曲'; } },
+    { c: ['chopin','肖邦'], re: /scherzo|谐谑曲/i, z: function () { return '谐谑曲'; } },
+    { c: ['chopin','肖邦'], re: /polonaise|波兰舞曲|波罗乃兹/i, z: function () { return '波兰舞曲'; } },
+    { c: ['chopin','肖邦'], re: /mazurka|玛祖卡/i, z: function () { return '玛祖卡'; } },
+    { c: ['chopin','肖邦'], re: /piano concerto\s*(?:no\.?\s*)?(\d)/i, z: function (m) { return '第' + cnNum(m[1] || '1') + '钢琴协奏曲'; } },
+    { c: ['tchaikovsky','柴可夫斯基','chaikovsky'], re: /piano concerto\s*(?:no\.?\s*)?(\d)/i, z: function (m) { return '第' + cnNum(m[1] || '1') + '钢琴协奏曲'; } },
+    { c: ['tchaikovsky','柴可夫斯基'], re: /nutcracker|胡桃夹子/i, z: function () { return '胡桃夹子'; } },
+    { c: ['tchaikovsky','柴可夫斯基'], re: /swan lake|天鹅湖/i, z: function () { return '天鹅湖'; } },
+    { c: ['tchaikovsky','柴可夫斯基'], re: /sleeping beauty|睡美人/i, z: function () { return '睡美人'; } },
+    { c: ['tchaikovsky','柴可夫斯基'], re: /symphony\s*(?:no\.?\s*)?6|悲怆/i, z: function () { return '第六交响曲「悲怆」'; } },
+    { c: ['tchaikovsky','柴可夫斯基'], re: /the seasons|四季/i, z: function () { return '四季'; } },
+    { c: ['rachmaninoff','拉赫玛尼诺夫','rakhmaninov'], re: /piano concerto\s*(?:no\.?\s*)?(\d)/i, z: function (m) { return '第' + cnNum(m[1] || '2') + '钢琴协奏曲'; } },
+    { c: ['rachmaninoff','拉赫玛尼诺夫'], re: /rhapsody on a theme of paganini|帕格尼尼主题狂想曲/i, z: function () { return '帕格尼尼主题狂想曲'; } },
+    { c: ['bach','巴赫'], re: /well-tempered clavier|平均律/i, z: function () { return '平均律钢琴曲集'; } },
+    { c: ['bach','巴赫'], re: /brandenburg|勃兰登堡/i, z: function () { return '勃兰登堡协奏曲'; } },
+    { c: ['bach','巴赫'], re: /goldberg|哥德堡/i, z: function () { return '哥德堡变奏曲'; } },
+    { c: ['bach','巴赫'], re: /cello suite|大提琴组曲/i, z: function () { return '无伴奏大提琴组曲'; } },
+    { c: ['mozart','莫扎特'], re: /symphony\s*(?:no\.?\s*)?(40|41)/i, z: function (m) { return '第' + cnNum(m[1]) + '交响曲' + (m[1] === '41' ? '「朱庇特」' : ''); } },
+    { c: ['mozart','莫扎特'], re: /turkish march|土耳其进行曲/i, z: function () { return '土耳其进行曲'; } },
+    { c: ['mozart','莫扎特'], re: /requiem|安魂曲/i, z: function () { return '安魂曲'; } },
+    { c: ['schubert','舒伯特'], re: /erlk(?:o|ö)nig|魔王/i, z: function () { return '魔王'; } },
+    { c: ['schubert','舒伯特'], re: /winterreise|冬之旅/i, z: function () { return '冬之旅'; } },
+    { c: ['schubert','舒伯特'], re: /unfinished|未完成/i, z: function () { return '第八交响曲「未完成」'; } },
+    { c: ['schumann','舒曼'], re: /kinderszenen|童年情景/i, z: function () { return '童年情景'; } },
+    { c: ['schumann','舒曼'], re: /tr(?:a|ä)umerei|梦幻曲/i, z: function () { return '梦幻曲'; } },
+    { c: ['brahms','勃拉姆斯'], re: /hungarian dance|匈牙利舞曲/i, z: function () { return '匈牙利舞曲'; } },
+    { c: ['brahms','勃拉姆斯'], re: /lullaby|摇篮曲/i, z: function () { return '摇篮曲'; } },
+    { c: ['debussy','德彪西'], re: /clair de lune|月光/i, z: function () { return '月光'; } },
+    { c: ['debussy','德彪西'], re: /la mer|大海/i, z: function () { return '大海'; } },
+    { c: ['debussy','德彪西'], re: /pr(?:e|é)lude (?:a|à) l'apr(?:e|è)s-midi|牧神午后/i, z: function () { return '牧神午后前奏曲'; } },
+    { c: ['ravel','拉威尔'], re: /bol(?:e|é)ro|波莱罗/i, z: function () { return '波莱罗'; } },
+    { c: ['grieg','格里格'], re: /peer gynt|培尔·金特|培尔金特/i, z: function () { return '培尔·金特'; } },
+    { c: ['vivaldi','维瓦尔第','维瓦尔蒂'], re: /four seasons|四季/i, z: function () { return '四季'; } },
+    { c: ['handel','亨德尔','韩德尔'], re: /water music|水上音乐/i, z: function () { return '水上音乐'; } },
+    { c: ['handel','亨德尔','韩德尔'], re: /messiah|弥赛亚/i, z: function () { return '弥赛亚'; } },
+    { c: ['haydn','海顿'], re: /surprise|惊愕/i, z: function () { return '惊愕交响曲'; } },
+    { c: ['mendelssohn','门德尔松'], re: /songs without words|无词歌/i, z: function () { return '无词歌'; } },
+    { c: ['mendelssohn','门德尔松'], re: /midsummer night|仲夏夜之梦/i, z: function () { return '仲夏夜之梦'; } },
+    { c: ['wagner','瓦格纳'], re: /ring (?:des nibelungen|of the nibelung)|尼伯龙根/i, z: function () { return '尼伯龙根的指环'; } },
+    { c: ['wagner','瓦格纳'], re: /tristan|特里斯坦/i, z: function () { return '特里斯坦与伊索尔德'; } },
+    { c: ['verdi','威尔第'], re: /la traviata|茶花女/i, z: function () { return '茶花女'; } },
+    { c: ['verdi','威尔第'], re: /aida|阿依达/i, z: function () { return '阿依达'; } },
+    { c: ['verdi','威尔第'], re: /rigoletto|弄臣/i, z: function () { return '弄臣'; } },
+    { c: ['puccini','普契尼'], re: /turandot|图兰朵/i, z: function () { return '图兰朵'; } },
+    { c: ['puccini','普契尼'], re: /madama butterfly|蝴蝶夫人/i, z: function () { return '蝴蝶夫人'; } },
+    { c: ['puccini','普契尼'], re: /tosca|托斯卡/i, z: function () { return '托斯卡'; } },
+    { c: ['puccini','普契尼'], re: /la boh(?:e|è)me|波希米亚人|波西米亚人/i, z: function () { return '波希米亚人'; } },
+    { c: ['bizet','比才'], re: /carmen|卡门/i, z: function () { return '卡门'; } },
+    { c: ['mussorgsky','穆索尔斯基'], re: /pictures at an exhibition|图画展览会/i, z: function () { return '图画展览会'; } },
+    { c: ['rimsky-korsakov','里姆斯基'], re: /scheherazade|天方夜谭|舍赫拉查德/i, z: function () { return '天方夜谭'; } },
+    { c: ['rimsky-korsakov','里姆斯基'], re: /flight of the bumble/i, z: function () { return '野蜂飞舞'; } },
+    { c: ['dvorak','德沃夏克','dvo\u0159\u00e1k'], re: /new world|自新大陆/i, z: function () { return '第九交响曲「自新大陆」'; } },
+    { c: ['dvorak','德沃夏克'], re: /slavonic dance|斯拉夫舞曲/i, z: function () { return '斯拉夫舞曲'; } },
+    { c: ['saint-saens','圣-桑','saint-sa\u00ebns'], re: /carnival of the animals|动物狂欢节/i, z: function () { return '动物狂欢节'; } },
+    { c: ['saint-saens','圣-桑'], re: /danse macabre|骷髅之舞/i, z: function () { return '骷髅之舞'; } },
+    { c: ['prokofiev','普罗科菲耶夫'], re: /peter and the wolf|彼得与狼/i, z: function () { return '彼得与狼'; } },
+    { c: ['stravinsky','斯特拉文斯基'], re: /rite of spring|春之祭/i, z: function () { return '春之祭'; } },
+    { c: ['stravinsky','斯特拉文斯基'], re: /firebird|火鸟/i, z: function () { return '火鸟'; } },
+    { c: ['gershwin','格什温'], re: /rhapsody in blue|蓝色狂想曲/i, z: function () { return '蓝色狂想曲'; } },
+    { c: ['paganini','帕格尼尼'], re: /caprice|随想曲/i, z: function () { return '24首随想曲'; } },
+    { c: ['czerny','车尔尼'], re: /(\d+)\s*(?:exercises|练习曲)/i, z: function (m) { return '车尔尼' + (m[1] ? cnNum(m[1]) + ' ' : '') + '钢琴练习曲'; } }
+  ];
+
+  function standardZhNameFor(doc) {
+    if (!doc) return '';
+    var text = [doc.name, doc.title, doc.nameEn, doc.srcName, doc.composer].filter(Boolean).join(' ').toLowerCase();
+    var composerText = String(doc.composer || '') + ' ' + text;
+    for (var i = 0; i < STD_RULES.length; i++) {
+      var r = STD_RULES[i];
+      var okC = false;
+      for (var j = 0; j < r.c.length; j++) {
+        if (composerText.indexOf(String(r.c[j]).toLowerCase()) >= 0) { okC = true; break; }
+      }
+      if (!okC) continue;
+      var m = text.match(r.re);
+      if (!m) continue;
+      var zh = r.z(m);
+      if (zh && !/[\u4e00-\u9fa5]/.test(zh)) continue;
+      return zh;
+    }
+    return '';
+  }
+
+  /* 导入后自动改成通行中文名（认不出就保持原名） */
+  function standardizeDocName(doc) {
+    try {
+      var zh = standardZhNameFor(doc);
+      if (!zh) return false;
+      if (doc.name === zh) return false;
+      if (!doc.nameEn) doc.nameEn = doc.name;
+      doc.name = zh;
+      doc.updatedAt = Date.now();
+      persistDoc(doc);
+      return true;
+    } catch (e) { return false; }
+  }
+
   function pdfDocFromBuffer(name, buffer, meta) {
     var id = uid();
     var src = meta || {};
@@ -1138,6 +1270,7 @@
               if (online) { doc.composer = cnComposer(online); doc.composerSrc = 'online'; }
             }
             saveProfile(doc);
+            if (src.fromImslp) standardizeDocName(doc);
             scheduleLibRefresh();
           }).catch(function () {});
         }).then(function () { return doc; });
@@ -1452,6 +1585,19 @@
   var NAS_INDEX_NAME = 'flipscore-index.json';
   var NAS_NOTES_PREFIX = 'flipscore-notes-';
 
+  /* 同步的每个步骤都单独包一层：某一步失败只记日志，不影响其它步骤 */
+  function nasStep(label, e) {
+    try {
+      App.syncErrors = App.syncErrors || [];
+      var msg = e && e.message ? e.message : String(e || '');
+      App.syncErrors.push(label + '：' + msg);
+      console.warn('[NAS同步] ' + label + ' 失败: ' + msg);
+    } catch (er) {}
+  }
+  async function nasGuard(label, fn) {
+    try { return await fn(); } catch (e) { nasStep(label, e); return null; }
+  }
+
   function nasKeyOf(d) {
     if (!d) return '';
     var base = String(d.srcName || d.name || '').trim();
@@ -1503,7 +1649,16 @@
       var ts = Number(idx.tomb.docs[key]) || 0;
       var doc = findDocByNasKey(key);
       if (!doc || !ts) return;
-      if ((doc.updatedAt || 0) <= ts) { doc.deletedAt = ts || Date.now(); persistDoc(doc); changed = true; }
+      /* 别的设备已删除、本机也没改过：正在读的这本先不删，等用户退出阅读器时再问 */
+      if ((doc.updatedAt || 0) <= ts) {
+        if (doc.id === App.currentId && App.view === 'reader') {
+          if (doc.pendingRemoteDelete !== ts) { doc.pendingRemoteDelete = ts; persistDoc(doc); changed = true; }
+          return;
+        }
+        doc.deletedAt = ts || Date.now();
+        persistDoc(doc);
+        changed = true;
+      }
     });
     idx.folders.forEach(function (rf) {
       if (idx.tomb.folders[rf.id]) return;
@@ -1521,11 +1676,14 @@
       var doc = findDocByNasKey(key);
       if (!doc) return;
       var ts = Number(e.updatedAt) || 0;
-      if (ts > (doc.nasMetaAt || 0)) {
+      var localTs = Math.max(doc.nasMetaAt || 0, doc.updatedAt || 0);
+      /* 两边的修改以「最后修改时间」为准：远端更新才覆盖本地，本地更新更晚则保留并在下次上传 */
+      if (ts > localTs) {
         if (Array.isArray(e.folders)) setDocFolders(doc, e.folders.filter(function (x) { return !!findFolder(x); }));
         if (typeof e.favorite === 'boolean') doc.favorite = e.favorite;
         if (typeof e.lastPage === 'number') doc.lastPage = e.lastPage;
         doc.nasMetaAt = ts;
+        doc.updatedAt = Math.max(doc.updatedAt || 0, ts);
         persistDoc(doc);
         changed = true;
       }
@@ -1604,6 +1762,7 @@
 
   async function syncFromNas(opts) {
     var autoSync = !!(opts && opts.auto);
+    var metaOnly = !!(opts && opts.metaOnly);
     if (App.syncing) return;
     var cfg = davCfg();
     if (!cfg) {
@@ -1614,6 +1773,7 @@
     }
     App.syncing = true;
     App.taskCancelled = false;
+    App.syncErrors = [];
     addRecentNas(cfg.url);
     App.syncUI.visible = false;
     App.syncUI.text = '正在读取 NAS 目录…';
@@ -1629,7 +1789,28 @@
       if (pptxOnNas.length && typeof warnPptxUnsupported === 'function') warnPptxUnsupported(pptxOnNas.length, true);
       /* 读取并合并远端索引（文件夹 / 归属 / 收藏 / 最近页 / 删除标记） */
       var nasIdx = normNasIndex(await nasGetJson(cfg, NAS_INDEX_NAME));
-      try { if (mergeNasIndex(nasIdx)) renderLibrary(); } catch (e) {}
+      try { if (mergeNasIndex(nasIdx)) renderLibrary(); } catch (e) { nasStep('合并索引', e); }
+      /* ---------- 快速同步：只合并索引 + 同步笔记，不扫 PDF ---------- */
+      if (metaOnly) {
+        try {
+          syncProgressSet('正在同步笔记…', 0.6);
+          var qn = await syncNasNotes(cfg, fileMap);
+          await nasPutJson(cfg, NAS_INDEX_NAME, rebuildNasIndex());
+          App.nasDirty = false;
+          App.collection = 'all';
+          App.seg = 'scores';
+          renderLibrary();
+          var qp = ['索引已更新'];
+          if (qn.down) qp.push('拉取笔记 ' + qn.down + ' 本');
+          if (qn.up) qp.push('上传笔记 ' + qn.up + ' 本');
+          toast('快速同步完成 · ' + qp.join(' · '), 2400);
+        } catch (e) {
+          nasStep('快速同步', e);
+          if (!autoSync) toast('快速同步失败：' + (e && e.message ? e.message : '未知错误'), 2600);
+        }
+        return;
+      }
+
       /* ---------- 下载方向：NAS → 本地 ---------- */
       /* 判重不能只看本地显示名：本地改名（或标题被规整过）之后，
          名字和 NAS 上的文件对不上，就会把同一本再下一次。
@@ -1690,6 +1871,7 @@
           added++;
         } catch (e) {
           failed++;
+          nasStep('下载 ' + it.name, e);
         }
         await new Promise(function (r) { setTimeout(r, 0); });
       }
@@ -1705,6 +1887,7 @@
           uploaded++;
         } catch (e) {
           upFailed++;
+          nasStep('上传 ' + uploads[j].name, e);
         }
         await new Promise(function (r) { setTimeout(r, 0); });
       }
@@ -1729,13 +1912,13 @@
       try {
         syncProgressSet('正在同步笔记…', 0.98);
         noteRes = await syncNasNotes(cfg, fileMap);
-      } catch (e) {}
+      } catch (e) { nasStep('同步笔记', e); }
 
       /* ---------- 写回索引 ---------- */
       try {
         syncProgressSet('正在写回索引…', 0.99);
         await nasPutJson(cfg, NAS_INDEX_NAME, rebuildNasIndex());
-      } catch (e) {}
+      } catch (e) { nasStep('写回索引', e); }
 
       App.nasDirty = false;
       App.collection = 'all';
@@ -1750,6 +1933,7 @@
         if (deletedOnNas) parts.push('删除 ' + deletedOnNas + ' 本');
         if (noteRes.up || noteRes.down) parts.push('笔记 ' + (noteRes.down ? '拉取 ' + noteRes.down : '上传 ' + noteRes.up));
         if (failed + upFailed) parts.push('失败 ' + (failed + upFailed) + ' 本');
+        if (App.syncErrors && App.syncErrors.length) parts.push('异常 ' + App.syncErrors.length + ' 项');
         if (!parts.length) parts.push('已是最新');
         if (!autoSync || added || uploaded || deletedOnNas || noteRes.up || noteRes.down) {
           toast((autoSync ? '自动同步完成 · ' : '同步完成 · ') + parts.join(' · '), 2800);
@@ -1773,6 +1957,9 @@
       }
     } finally {
       App.syncing = false;
+      try {
+        if (window.ScoreStand && typeof window.ScoreStand.syncProgressDone === 'function') window.ScoreStand.syncProgressDone();
+      } catch (e) {}
       try { syncRing(false); } catch (e) {}
       if (App.syncUI.visible) hideSyncProgress();
       App.syncUI.text = '';
@@ -2319,7 +2506,6 @@
 
   var COLLECTIONS = [
     { id: 'all', name: '所有曲谱', icon: 'all' },
-    { id: 'recent', name: '最近打开', icon: 'recent' },
     { id: 'fav', name: '我的收藏', icon: 'fav' }
   ];
 
@@ -2411,6 +2597,7 @@
       '<button class="nav-row" id="btn-settings" type="button">' + icon('settings') + '<span>设置</span></button>';
 
     document.body.classList.toggle('in-trash', App.collection === 'trash' && App.seg === 'scores');
+    document.body.classList.toggle('in-fav', App.collection === 'fav' && App.seg === 'scores');
     // 在某个文件夹内部时，顶栏才给「删除当前文件夹」的入口
     document.body.classList.toggle('in-folder', App.seg === 'scores' && App.collection.indexOf('f_') === 0);
     renderStorage();
@@ -2441,11 +2628,8 @@
     /* 第二行：左边作曲、右边调号（都是页面上读出来的）。
        两样都没读到时退回原来的「页数 · 日期」，卡片不至于空一条 */
     var sub = '';
-    if (d.composer || d.key) {
-      /* 作曲 + 调号一起靠右下：全库扫一眼，右边那一列就是调 */
-      sub = '<div class="doc-sub">' +
-        (d.composer ? '<span class="doc-composer">' + esc(d.composer) + '</span>' : '') +
-        '<span class="doc-key' + (d.composer && d.key ? ' sep' : '') + '">' + esc(d.key || '') + '</span></div>';
+    if (d.key) {
+      sub = '<div class="doc-sub"><span class="doc-key">' + esc(d.key) + '</span></div>';
     } else {
       sub = '<div class="doc-meta">' + d.pageCount + ' 页 · ' + relativeDate(d.updatedAt) + '</div>';
     }
@@ -2551,14 +2735,31 @@
   }
 
   function setSeg(seg) {
+    var from = App.seg;
     App.seg = seg;
     App.collection = 'all';
-    App.enter = 'fwd';
+    App.enter = null;               /* 不用老的进入动画，改成整块平移 */
     setSearch('');
     document.body.classList.remove('searching');
     exitSelection();
     renderSegmented();
     renderLibrary();
+    if (from !== seg) animateSegSlide(seg === 'folders' ? 1 : -1);
+  }
+
+  /* 曲谱 ↔ 文件夹：新的那一屏从右边/左边平移进来 */
+  function animateSegSlide(dir) {
+    if (!MOTION_ON) return;
+    var main = $('#library-main');
+    if (!main || !main.animate) return;
+    var dist = dir > 0 ? 56 : -56;
+    try {
+      var a = main.animate([
+        { transform: 'translate3d(' + dist + 'px,0,0)' },
+        { transform: 'translate3d(0px,0,0)' }
+      ], { duration: 340, easing: MOTION_EASE, fill: 'both' });
+      a.onfinish = function () { try { a.cancel(); } catch (e) {} };
+    } catch (e) {}
   }
 
   function renderSegmented() {
@@ -2588,6 +2789,9 @@
     }
     try {
       if (App.syncUI && App.syncUI.visible) { hideSyncProgress(); return true; }
+      if (shown('sub-page')) { closeSubPage(); return true; }
+      if (shown('dup-page')) { closeDupPage(); return true; }
+      if (shown('imslp-page')) { closeImslpAnimated(); return true; }
       if (shown('wink-cal')) { closeWinkCal(); return true; }
       if (shown('modal-backdrop')) { closeModal(); return true; }
       if (shown('sheet-backdrop')) { closeSheet(); return true; }
@@ -2669,13 +2873,151 @@
 
   /* ---------------- 弹层 ---------------- */
 
+  /* ---------------- 弹窗从图标处弹出、收回图标处 ---------------- */
+  var popAnchorRect = null;
+  document.addEventListener('pointerdown', function (e) {
+    try {
+      var t = e.target && e.target.closest ? e.target.closest('button, [role="button"], .bar-btn, .sheet-item, .row-btn, .row') : null;
+      if (!t) return;
+      var r = t.getBoundingClientRect();
+      if (r.width && r.height) popAnchorRect = { left: r.left, top: r.top, width: r.width, height: r.height };
+    } catch (er) {}
+  }, true);
+
+  /* 一般弹窗：从点击的图标位置弹出来、关闭缩回图标 */
+  function popupFromAnchor(el, anchor) {
+    if (!el || !el.animate) return;
+    if (!anchor) { popupFromBottom(el); return; }
+    var pr = el.getBoundingClientRect();
+    if (!pr.width || !pr.height) { popupFromBottom(el); return; }
+    var ax = anchor.left + anchor.width / 2, ay = anchor.top + anchor.height / 2;
+    var cx = pr.left + pr.width / 2, cy = pr.top + pr.height / 2;
+    var k = Math.max(0.12, Math.min(0.92, Math.sqrt((anchor.width * anchor.height) / (pr.width * pr.height))));
+    try {
+      var a = el.animate([
+        { transform: 'translate(' + (ax - cx) + 'px,' + (ay - cy) + 'px) scale(' + k + ')', opacity: 0.35 },
+        { transform: 'translate(0px,0px) scale(1)', opacity: 1 }
+      ], { duration: 300, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' });
+      a.onfinish = function () { try { a.cancel(); } catch (e) {} };
+    } catch (e) { popupFromBottom(el); }
+  }
+  function popupToAnchor(el, anchor, done) {
+    var finished = false;
+    var fin = function () { if (finished) return; finished = true; try { done && done(); } catch (e) {} };
+    if (!el || !anchor || !el.animate) { popupToBottom(el, fin); return; }
+    var pr = el.getBoundingClientRect();
+    if (!pr.width || !pr.height) { popupToBottom(el, fin); return; }
+    var ax = anchor.left + anchor.width / 2, ay = anchor.top + anchor.height / 2;
+    var cx = pr.left + pr.width / 2, cy = pr.top + pr.height / 2;
+    var k = Math.max(0.12, Math.min(0.92, Math.sqrt((anchor.width * anchor.height) / (pr.width * pr.height))));
+    try {
+      var a = el.animate([
+        { transform: 'translate(0px,0px) scale(1)', opacity: 1 },
+        { transform: 'translate(' + (ax - cx) + 'px,' + (ay - cy) + 'px) scale(' + k + ')', opacity: 0.25 }
+      ], { duration: 200, easing: 'cubic-bezier(0.45, 0, 0.25, 1)', fill: 'both' });
+      a.onfinish = function () { try { a.cancel(); } catch (e) {} fin(); };
+    } catch (e) { popupToBottom(el, fin); }
+    setTimeout(fin, 300);
+  }
+  /* 设置里的弹层：从下往上淡入，关闭往下淡出 */
+  function popupFromBottom(el) {
+    if (!el || !el.animate) return;
+    try {
+      var a = el.animate([
+        { transform: 'translateY(22px)', opacity: 0 },
+        { transform: 'translateY(0px)', opacity: 1 }
+      ], { duration: 280, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' });
+      a.onfinish = function () { try { a.cancel(); } catch (e) {} };
+    } catch (e) {}
+  }
+  function popupToBottom(el, done) {
+    var finished = false;
+    var fin = function () { if (finished) return; finished = true; try { done && done(); } catch (e) {} };
+    if (!el || !el.animate) { fin(); return; }
+    try {
+      var a = el.animate([
+        { transform: 'translateY(0px)', opacity: 1 },
+        { transform: 'translateY(22px)', opacity: 0 }
+      ], { duration: 220, easing: 'cubic-bezier(0.45, 0, 0.25, 1)', fill: 'both' });
+      a.onfinish = function () { try { a.cancel(); } catch (e) {} fin(); };
+    } catch (e) {}
+    setTimeout(fin, 300);
+  }
+  var sheetAnchor = null, modalAnchor = null;
+  var sheetMode = 'anchor', modalMode = 'anchor';
+  function showSheetAnimated() {
+    sheetMode = 'anchor';
+    sheetAnchor = popAnchorRect;
+    $('#sheet-backdrop').classList.remove('hidden');
+    var el = $('#sheet');
+    requestAnimationFrame(function () { popupFromAnchor(el, sheetAnchor); });
+  }
+  function showModalAnimated() {
+    modalMode = 'anchor';
+    modalAnchor = popAnchorRect;
+    $('#modal-backdrop').classList.remove('hidden');
+    var el = $('#modal');
+    requestAnimationFrame(function () { popupFromAnchor(el, modalAnchor); });
+  }
+
   function closeSheet() {
     closeSubSheet();
-    $('#sheet-backdrop').classList.add('hidden');
-    $('#sheet').innerHTML = '';
-    syncVolumeMode();
+    var bd = $('#sheet-backdrop'), el = $('#sheet');
+    var hide = function () {
+      bd.classList.add('hidden');
+      el.innerHTML = '';
+      syncVolumeMode();
+      sheetAnchor = null;
+    };
+    if (!bd.classList.contains('hidden') && sheetMode === 'bottom') popupToBottom(el, hide);
+    else if (!bd.classList.contains('hidden') && sheetAnchor) popupToAnchor(el, sheetAnchor, hide);
+    else hide();
   }
+  /* ---------------- 设置的三级页面 ---------------- */
+  var subPageCtx = null;
+  function openSubPage(title, buildFn, onClose) {
+    var el = $('#sub-page');
+    var body = $('#sub-page-body');
+    if (!el || !body) return;
+    $('#sub-page-title').textContent = title || '';
+    body.innerHTML = '';
+    subPageCtx = { onClose: onClose || null };
+    try { if (typeof buildFn === 'function') buildFn(body); } catch (e) {}
+    slideInRight(el);
+  }
+  function closeSubPage() {
+    var el = $('#sub-page');
+    if (!el || el.classList.contains('hidden')) return;
+    var ctx = subPageCtx;
+    subPageCtx = null;
+    slideOutRight(el, function () {
+      if (ctx && ctx.onClose) { try { ctx.onClose(); } catch (e) {} }
+    });
+  }
+  function openSettingsItemsPage(title, items) {
+    openSubPage(title, function (body) {
+      items.forEach(function (item) {
+        var btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'row row-btn' + (item.danger ? ' danger' : '');
+        btn.innerHTML = '<div class="row-main"><b>' + esc(item.label) + '</b>' +
+          (item.desc ? '<small>' + esc(item.desc) + '</small>' : '') + '</div>';
+        btn.addEventListener('click', function () {
+          closeSubPage();
+          try { if (item.action) item.action(); } catch (e) {}
+          try { renderSettings(); } catch (e) {}
+        });
+        body.appendChild(btn);
+      });
+    });
+  }
+
   function openSheet(title, items) {
+    /* 设置里的二级菜单（排序等）走整页，不再用弹窗 */
+    if (App.view === 'settings' && items && items.length) {
+      openSettingsItemsPage(title, items);
+      return;
+    }
     var html = '<div class="sheet-title">' + esc(title) + '</div>';
     items.forEach(function (item, i) {
       var btn = '<button class="sheet-item ' + (item.danger ? 'danger ' : '') + (item.on ? 'check ' : '') +
@@ -2699,7 +3041,7 @@
     html += '<button class="sheet-cancel" id="sheet-cancel" type="button">取消</button>';
     $('#sheet').innerHTML = html;
     App.layerOpenedAt = Date.now();
-    $('#sheet-backdrop').classList.remove('hidden');
+    showSheetAnimated();
     $$('#sheet [data-sheet]').forEach(function (btn) {
       btn.addEventListener('click', function () {
         var item = items[Number(btn.getAttribute('data-sheet'))];
@@ -2778,7 +3120,13 @@
     if (el && el.parentNode) el.parentNode.removeChild(el);
   }
 
-  function closeModal() { $('#modal-backdrop').classList.add('hidden'); }
+  function closeModal() {
+    var bd = $('#modal-backdrop'), el = $('#modal');
+    var hide = function () { bd.classList.add('hidden'); modalAnchor = null; };
+    if (!bd.classList.contains('hidden') && modalMode === 'bottom') popupToBottom(el, hide);
+    else if (!bd.classList.contains('hidden') && modalAnchor) popupToAnchor(el, modalAnchor, hide);
+    else hide();
+  }
 
   function openPrompt(opts) {
     $('#modal').className = 'modal prompt';
@@ -2788,7 +3136,7 @@
       '<div class="modal-actions"><button id="modal-cancel" type="button">取消</button>' +
       '<button id="modal-ok" class="confirm" type="button">确定</button></div>';
     App.layerOpenedAt = Date.now();
-    $('#modal-backdrop').classList.remove('hidden');
+    showModalAnimated();
     var input = $('#modal-input');
     input.focus();
     input.select();
@@ -2818,7 +3166,7 @@
       (opts.text ? '<p>' + esc(opts.text) + '</p>' : '') +
       '<div class="modal-actions">' + actions + '</div>';
     App.layerOpenedAt = Date.now();
-    $('#modal-backdrop').classList.remove('hidden');
+    showModalAnimated();
     $('#modal-ok').addEventListener('click', function () { closeModal(); if (opts.onConfirm) opts.onConfirm(); });
     var cancel = $('#modal-cancel');
     if (cancel) cancel.addEventListener('click', closeModal);
@@ -2897,7 +3245,7 @@
       '</div>';
     $('#sheet').innerHTML = html;
     App.layerOpenedAt = Date.now();
-    $('#sheet-backdrop').classList.remove('hidden');
+    showSheetAnimated();
 
     function paint() {
       var rows = App.folders.map(function (f) {
@@ -2936,6 +3284,770 @@
       toast(ids.length > 1 ? '已归类 ' + ids.length + ' 本' : (n ? '已归入 ' + n + ' 个文件夹' : '已移出所有文件夹'), 1400);
     });
   }
+
+  /* ---------------- 曲谱库工具：重复检测 / 批量重命名 / 封面 ---------------- */
+  /* ---------------- 重复曲谱处理页 ---------------- */
+  var dupState = { groups: [] };
+
+  function dupKeyOf(d) {
+    var size = d.buffer ? d.buffer.byteLength : 0;
+    if (!size && d.blobs) d.blobs.forEach(function (b) { size += (b && b.size) || 0; });
+    return [String(d.name || '').trim().toLowerCase(), size, d.pageCount || 0].join('|');
+  }
+  function scanDuplicates() {
+    var map = {};
+    App.docs.forEach(function (d) {
+      if (!d || d.deletedAt) return;
+      var k = dupKeyOf(d);
+      (map[k] = map[k] || []).push(d);
+    });
+    return Object.keys(map).filter(function (k) { return map[k].length > 1; }).map(function (k) {
+      var arr = map[k].slice().sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+      return { docs: arr, selected: arr.length ? arr[0].id : null };   /* 默认勾选最左边（最新导入） */
+    });
+  }
+  function openDuplicatePage() {
+    dupState.groups = scanDuplicates();
+    renderDupPage();
+    slideInRight($('#dup-page'));
+    App.layerOpenedAt = Date.now();
+    if (!dupState.groups.length) toast('没有发现重复曲谱', 1500);
+  }
+  function closeDupPage() {
+    var el = $('#dup-page');
+    if (el && !el.classList.contains('hidden')) slideOutRight(el, function () { dupState.groups = []; });
+    else { if (el) el.classList.add('hidden'); dupState.groups = []; }
+  }
+  function renderDupPage() {
+    var body = $('#dup-body'), cnt = $('#dup-count');
+    var groups = dupState.groups || [];
+    var total = groups.reduce(function (n, g) { return n + g.docs.length; }, 0);
+    if (cnt) cnt.textContent = groups.length ? groups.length + ' 组 · ' + total + ' 本' : '';
+    if (!body) return;
+    if (!groups.length) {
+      body.innerHTML = '<div class="dup-empty">没有发现重复曲谱<br><small>判重条件：名称、文件大小、页数都相同</small></div>';
+      return;
+    }
+    body.innerHTML = groups.map(function (g, gi) {
+      var head = g.docs[0];
+      return '<div class="dup-group"><div class="dup-group-head"><b>' + esc(head.name || '') + '</b><small>' +
+        g.docs.length + ' 本 · 同名同大小同页数</small></div><div class="dup-cards">' +
+        g.docs.map(function (d) {
+          var on = g.selected === d.id;
+          var thumb = d.thumb
+            ? '<img src="' + esc(d.thumb) + '" alt="" draggable="false">'
+            : '<div class="ph">无封面</div>';
+          var size = (d.buffer && d.buffer.byteLength) ? (d.buffer.byteLength / 1048576).toFixed(1) + ' MB' : '';
+          return '<button class="dup-card' + (on ? ' on' : '') + '" type="button" data-dup="' + gi + '" data-doc="' + esc(d.id) + '">' +
+            '<span class="dup-check">' + (on ? '✓' : '') + '</span>' + thumb +
+            '<b>' + esc(displayTitle(d)) + '</b><small>' + (d.pageCount || 0) + ' 页' + (size ? ' · ' + size : '') + '</small></button>';
+        }).join('') + '</div></div>';
+    }).join('');
+    $$('#dup-body [data-dup]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var gi = Number(btn.getAttribute('data-dup'));
+        var id = btn.getAttribute('data-doc');
+        var g = dupState.groups[gi];
+        if (!g) return;
+        /* 组内单选；再点一次已选中的 → 取消选择（两个都保留） */
+        g.selected = (g.selected === id) ? null : id;
+        renderDupPage();
+      });
+    });
+  }
+  function confirmDupCleanup() {
+    var toDelete = [];
+    (dupState.groups || []).forEach(function (g) {
+      /* 逻辑：勾选的删除，未勾选的保留 */
+      g.docs.forEach(function (d) { if (g.selected === d.id) toDelete.push(d); });
+    });
+    if (!toDelete.length) { closeDupPage(); toast('没有勾选要删除的曲谱', 1500); return; }
+    openConfirm({
+      title: '删除勾选的 ' + toDelete.length + ' 本',
+      text: '勾选的曲谱会移到「最近删除」，可随时恢复；未勾选的会保留。',
+      confirmLabel: '删除', destructive: true,
+      onConfirm: function () {
+        toDelete.forEach(function (d) { d.deletedAt = Date.now(); persistDoc(d); });
+        App.nasDirty = true;
+        closeDupPage();
+        renderLibrary();
+        toast('已清理 ' + toDelete.length + ' 本', 1600);
+      }
+    });
+  }
+
+  /* ---------------- 在线搜索曲谱（IMSLP） ---------------- */
+  var httpWait = {}, httpSeq = 0;
+  window.__httpDone = function (id, ok, payload) {
+    var p = httpWait[id]; if (!p) return; delete httpWait[id];
+    if (ok) p.res(payload); else p.rej(new Error(payload || '网络请求失败'));
+  };
+  function httpGetText(url) {
+    return new Promise(function (res, rej) {
+      try {
+        var SB = window.ScoreStand;
+        if (!SB || typeof SB.httpGet !== 'function') { rej(new Error('当前版本不支持联网搜索')); return; }
+        var id = SB.httpGet(url);
+        httpWait[id] = { res: res, rej: rej };
+      } catch (e) { rej(e); }
+    });
+  }
+
+  var IMSLP_BASE = 'https://cn.imslp.org';
+  var ZH_SEARCH_TERMS = {
+    '超级练习曲': 'transcendental etudes', '超级技巧练习曲': 'transcendental etudes',
+    '练习曲': 'etudes', '奏鸣曲': 'sonata', '交响曲': 'symphony', '协奏曲': 'concerto',
+    '夜曲': 'nocturne', '圆舞曲': 'waltz', '前奏曲': 'prelude', '变奏曲': 'variations',
+    '叙事曲': 'ballade', '谐谑曲': 'scherzo', '组曲': 'suite', '赋格': 'fugue',
+    '狂想曲': 'rhapsody', '匈牙利': 'hungarian', '平均律': 'well-tempered clavier',
+    '钢琴': 'piano', '小提琴': 'violin', '大提琴': 'cello', '声乐': 'vocal'
+  };
+  var ZH_COMPOSER_INV = (function () {
+    var inv = {};
+    Object.keys(COMPOSER_CN).forEach(function (en) { inv[COMPOSER_CN[en]] = en; });
+    inv['巴赫'] = 'bach'; inv['贝多芬'] = 'beethoven'; inv['李斯特'] = 'liszt';
+    return inv;
+  })();
+
+  async function imslpEnglishQuery(q) {
+    var text = String(q || '').trim();
+    if (!/[\u4e00-\u9fa5]/.test(text)) return text;
+    var out = text;
+    Object.keys(ZH_COMPOSER_INV).forEach(function (zh) {
+      if (out.indexOf(zh) >= 0) { out = out.split(zh).join(' ' + ZH_COMPOSER_INV[zh] + ' '); }
+    });
+    Object.keys(ZH_SEARCH_TERMS).forEach(function (zh) {
+      if (out.indexOf(zh) >= 0) { out = out.split(zh).join(' ' + ZH_SEARCH_TERMS[zh] + ' '); }
+    });
+    out = out.replace(/[\u4e00-\u9fa5]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (out) return out;
+    /* 词典翻不出来：走翻译接口 */
+    try {
+      var r = await httpGetText('https://api.mymemory.translated.net/get?q=' + encodeURIComponent(text) + '&langpair=zh-CN|en');
+      var j = JSON.parse(r);
+      var t = j && j.responseData && j.responseData.translatedText || '';
+      if (t && !/MYMEMORY/i.test(t)) return String(t).trim();
+    } catch (e) {}
+    return text;
+  }
+
+  var IMSLP_FORM_ZH = [
+    ['transcendental etudes','超技练习曲'], ['transcendental etude','超技练习曲'],
+    ["etudes d'execution transcendante",'超技练习曲'],
+    ['piano concerto','钢琴协奏曲'], ['violin concerto','小提琴协奏曲'], ['cello concerto','大提琴协奏曲'],
+    ['piano sonata','钢琴奏鸣曲'], ['violin sonata','小提琴奏鸣曲'], ['cello sonata','大提琴奏鸣曲'],
+    ['songs without words','无词歌'], ['song without words','无词歌'],
+    ['hungarian rhapsody','匈牙利狂想曲'], ['rhapsody','狂想曲'], ['symphony','交响曲'],
+    ['concerto','协奏曲'], ['sonata','奏鸣曲'], ['prelude','前奏曲'], ['nocturne','夜曲'],
+    ['etude','练习曲'], ['waltz','圆舞曲'], ['ballade','叙事曲'], ['polonaise','波罗乃兹舞曲'],
+    ['mazurka','玛祖卡舞曲'], ['variations','变奏曲'], ['suite','组曲'], ['fugue','赋格'],
+    ['impromptu','即兴曲'], ['scherzo','谐谑曲'], ['fantasy','幻想曲'], ['overture','序曲'],
+    ['march','进行曲'], ['romance','浪漫曲'], ['serenade','小夜曲'], ['toccata','托卡塔'],
+    ['intermezzo','间奏曲'], ['aria','咏叹调'], ['rondo','回旋曲']
+  ];
+  var imslpTitleCache = {};
+  function keyZhOf(work) {
+    var m = String(work || '').match(/(?:in\s+)?([A-G])\s*([#b]?)\s*(?:[- ]?\s*(sharp|flat))?\s*(major|minor)/i);
+    if (!m) return '';
+    var note = m[1].toUpperCase();
+    var acc = '';
+    if (/^(#|sharp)$/i.test(m[2] || '') || /sharp/i.test(m[3] || '')) acc = '升';
+    else if (/^(b|flat)$/i.test(m[2] || '') || /flat/i.test(m[3] || '')) acc = '降';
+    var minor = /minor/i.test(m[4] || '');
+    return acc + (minor ? note.toLowerCase() : note) + (minor ? '小调' : '大调');
+  }
+  async function enToZh(text) {
+    try {
+      var r = await httpGetText('https://api.mymemory.translated.net/get?q=' + encodeURIComponent(text) + '&langpair=en|zh-CN');
+      var j = JSON.parse(r);
+      var t = j && j.responseData && j.responseData.translatedText || '';
+      t = String(t).trim();
+      if (!t || /MYMEMORY/i.test(t)) return '';
+      return /[\u4e00-\u9fa5]/.test(t) ? t.replace(/[\r\n]+/g, ' ') : '';
+    } catch (e) { return ''; }
+  }
+  /* IMSLP 的标题（多为英文）→ 中文显示：有调号就带调号，没调号就只写中文名 */
+  async function zhImslpTitle(title) {
+    var en = String(title || '').trim();
+    if (!en) return { zh: '', en: en };
+    if (imslpTitleCache[en]) return imslpTitleCache[en];
+    var composerRaw = '';
+    var cm = en.match(/\(([^)]+)\)\s*$/);
+    if (cm) composerRaw = String(cm[1]).split(',')[0].trim();
+    var work = en.replace(/\s*\([^)]*\)\s*$/, '').trim();
+    var low = ' ' + work.toLowerCase().replace(/[()\[\]]/g, ' ') + ' ';
+    var keyZh = keyZhOf(work);
+    var form = '';
+    for (var i = 0; i < IMSLP_FORM_ZH.length; i++) {
+      if (low.indexOf(IMSLP_FORM_ZH[i][0]) >= 0) { form = IMSLP_FORM_ZH[i][1]; break; }
+    }
+    var composerZh = composerRaw ? cnComposer(composerRaw) : '';
+    var numM = work.match(/(?:no\.?|nr\.?)\s*(\d+)/i) || work.match(/^(\d+)\s/);
+    var num = numM ? numM[1] : '';
+    var out = '';
+    if (form) {
+      out = (keyZh ? keyZh + ' ' : '') + (num ? (/练习曲/.test(form) ? num + '首' : '第' + num) : '') + form;
+    } else {
+      /* 词典认不出曲式：联网翻译作品名（只发曲名文字） */
+      var tr = await enToZh(work);
+      out = (keyZh ? keyZh + ' ' : '') + (tr || work);
+    }
+    if (composerZh) out += ' · ' + composerZh;
+    var res = { zh: out, en: en };
+    imslpTitleCache[en] = res;
+    return res;
+  }
+
+  function parseImslpLinks(html) {
+    var out = [], seen = {};
+    var re = /href="([^"]+?(?:\.pdf|Special:IMSLPDisclaimerAccept\/[^"]+))"/gi, m;
+    while ((m = re.exec(html)) && out.length < 6) {
+      var u = m[1];
+      if (u.indexOf('/wiki/') === 0) u = IMSLP_BASE + u;
+      /* 页面里常有 imslp.org 的绝对链接：统一改到国内镜像，验证 Cookie 才是同一个域 */
+      u = u.replace(/^https?:\/\/(?:www\.)?imslp\.org/i, IMSLP_BASE);
+      u = u.replace(/^\/\/(?:www\.)?imslp\.org/i, IMSLP_BASE);
+      if (!/^https?:/i.test(u)) continue;
+      if (seen[u]) continue;
+      seen[u] = 1;
+      out.push(u);
+    }
+    return out;
+  }
+  function parseFirstImage(html) {
+    var m = html.match(/<img[^>]+src="(https?:\/\/[^"]+?(?:\.jpg|\.jpeg|\.png)[^"]*)"/i);
+    return m ? m[1] : '';
+  }
+  function fileLabelOf(url) {
+    try {
+      var base = decodeURIComponent(url.split('?')[0].split('/').pop() || '');
+      return base || 'PDF';
+    } catch (e) { return 'PDF'; }
+  }
+
+  async function imslpSearch(q) {
+    var box = $('#imslp-results');
+    if (!box) return;
+    box.innerHTML = '<div class="imslp-loading"><span class="spinner"></span><small>正在搜索 IMSLP…</small></div>';
+    try {
+      var en = await imslpEnglishQuery(q);
+      var api = IMSLP_BASE + '/api.php?action=query&list=search&srsearch=' +
+        encodeURIComponent(en) + '&format=json&srlimit=5&srnamespace=0';
+      var txt = await httpGetText(api);
+      var j = JSON.parse(txt || '{}');
+      var hits = (j.query && j.query.search) || [];
+      if (!hits.length) {
+        box.innerHTML = '<div class="imslp-empty">没有搜到（英文关键词：' + esc(en) + '）<br>换个写法再试试</div>';
+        return;
+      }
+      var cards = '';
+      for (var i = 0; i < hits.length; i++) {
+        var title = hits[i].title || '';
+        var pageUrl = IMSLP_BASE + '/wiki/' + encodeURIComponent(title.replace(/ /g, '_'));
+        var html = '', links = [], thumb = '';
+        try { html = await httpGetText(pageUrl); links = parseImslpLinks(html); thumb = parseFirstImage(html); } catch (e) {}
+        var trTitle = await zhImslpTitle(title);
+        cards += '<div class="imslp-card"><div class="imslp-card-head">' +
+          (thumb ? '<img src="' + esc(thumb) + '" alt="">' : '') +
+          '<div class="t"><b>' + esc(trTitle.zh || title) + '</b><small>' +
+          esc(trTitle.en) + ' · ' + links.length + ' 个可下载版本</small></div></div>' +
+          '<div class="imslp-links">' +
+          (links.length
+            ? links.map(function (u) {
+                return '<button class="imslp-link" type="button" data-imslp="' + esc(u) +
+                  '" data-work="' + esc(trTitle.zh || '') + '" data-en="' + esc(title) + '">' +
+                  '<span>' + esc(fileLabelOf(u)) + '</span><em>打开 ›</em></button>';
+              }).join('')
+            : '<div class="imslp-empty" style="padding:12px 0">这一条没找到直链，点下面按钮在应用内打开作品页找</div>' +
+              '<button class="imslp-link" type="button" data-imslp="' + esc(pageUrl) +
+              '" data-work="' + esc(trTitle.zh || '') + '" data-en="' + esc(title) + '"><span>打开作品页</span><em>打开 ›</em></button>') +
+          '</div></div>';
+      }
+      box.innerHTML = cards;
+      $$('#imslp-results .imslp-card').forEach(function (card, i) {
+        card.classList.add('imslp-in');
+        card.style.animationDelay = (i * 70) + 'ms';
+      });
+      $$('#imslp-results [data-imslp]').forEach(function (btn) {
+        btn.addEventListener('click', function () {
+          var u = btn.getAttribute('data-imslp');
+          /* 记住这条作品的中文名：下载完成导入时直接用它当曲名 */
+          App.imslpPending = {
+            zh: btn.getAttribute('data-work') || '',
+            en: btn.getAttribute('data-en') || ''
+          };
+          try { window.ScoreStand.openBrowser(u); } catch (e) { toast('无法打开内置浏览器', 1800); }
+        });
+      });
+    } catch (e) {
+      box.innerHTML = '<div class="imslp-empty">搜索失败：' + esc(e && e.message ? e.message : '网络错误') + '</div>';
+    }
+  }
+
+  /* 联网搜谱动画：
+     - 黑色遮罩从入口边框扩展到整屏；
+     - 入口那一行「IMSLP 联网搜索 🔍」原样平移到搜索页标题区（只略微放大一点，不带背景框）；
+     - 落地后就是页面标题，不再跳。 */
+  var imslpMorphEl = null;
+  var imslpMorphRect = null;
+  var imslpFlyRowEl = null;
+  var imslpEntryRect = null;
+
+  function makeBlackMask(rect) {
+    var el = document.createElement('div');
+    el.id = 'imslp-morph';
+    el.style.left = rect.left + 'px';
+    el.style.top = rect.top + 'px';
+    el.style.width = rect.width + 'px';
+    el.style.height = rect.height + 'px';
+    el.style.borderRadius = rect.radius || '10px';
+    el.style.opacity = '1';
+    document.body.appendChild(el);
+    return el;
+  }
+  function isLightTheme() {
+    try { return document.documentElement.getAttribute('data-theme') === 'light'; } catch (e) { return false; }
+  }
+  /* 遮罩颜色随深浅色自动切换：深色=黑罩白字，浅色=白罩黑字 */
+  function makePageMask(rect) {
+    var m = makeBlackMask(rect);
+    if (isLightTheme()) m.style.background = '#ffffff';
+    return m;
+  }
+  function fullRect() {
+    return { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight, radius: '0px' };
+  }
+  /* ---------------- 二级页面打开动画：标题从侧边栏那一行飞到左上角 ---------------- */
+  var PAGE_EASE = 'cubic-bezier(0.45, 0, 0.25, 1)';
+  var pageFlyBusy = false;
+
+  /* 元素文字范围：位置要按「最终布局」算，去掉正在播放的父级位移动画
+     （设置页进场是 translate3d(30px,0,0)，不去掉的话动画会落偏 30px） */
+  function rectWithoutAncestorTranslate(el) {
+    var r = el.getBoundingClientRect();
+    var dx = 0, dy = 0, node = el;
+    while (node && node.nodeType === 1) {
+      var t = '';
+      try { t = window.getComputedStyle(node).transform; } catch (e) { t = ''; }
+      if (t && t !== 'none') {
+        try {
+          var m = new DOMMatrixReadOnly(t);
+          dx += m.m41; dy += m.m42;
+        } catch (e) {}
+      }
+      node = node.parentElement;
+    }
+    return { left: r.left - dx, top: r.top - dy, width: r.width, height: r.height };
+  }
+  function textBoxOf(el) {
+    if (!el) return null;
+    try {
+      var rg = document.createRange();
+      rg.selectNodeContents(el);
+      var r = rg.getBoundingClientRect();
+      if (r && r.width) {
+        var fixed = rectWithoutAncestorTranslate(el);
+        return { left: r.left - (el.getBoundingClientRect().left - fixed.left),
+                 top: r.top - (el.getBoundingClientRect().top - fixed.top),
+                 width: r.width, height: r.height };
+      }
+    } catch (e) {}
+    return el.getBoundingClientRect().width ? rectWithoutAncestorTranslate(el) : null;
+  }
+
+  /* originRow：侧边栏里被点的那一行；getTarget：返回页面左上角标题元素 */
+  /* 遮罩扩大 与 文字长大+上飞 同时进行；
+     背景在遮罩铺满后才真正切换（测量目标时用 visibility:hidden 预排版，不露背景）。 */
+  function runPageOpenAnim(originRow, action, getTarget, prepHidden) {
+    if (pageFlyBusy) return;
+    if (!originRow) { try { action(); } catch (e) {} return; }
+    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var span = originRow.querySelector('span') || originRow;
+    var start = textBoxOf(span);
+    var rowRect = originRow.getBoundingClientRect();
+    if (reduce || !start || !rowRect.width) { try { action(); } catch (e) {} return; }
+    pageFlyBusy = true;
+
+    var text = (span.textContent || '').trim();
+
+    /* 预排版目标页（不可见）以便同时得到最终位置 */
+    if (prepHidden) { try { prepHidden(); } catch (e) {} }
+    var target = getTarget();
+    var tRect = target ? textBoxOf(target) : null;
+    var prepDone = false;
+
+    var clone = document.createElement('div');
+    clone.className = 'page-fly-text';
+    clone.textContent = text;
+    var cs0 = window.getComputedStyle(span);
+    clone.style.fontSize = cs0.fontSize;
+    clone.style.fontWeight = cs0.fontWeight;
+    clone.style.letterSpacing = cs0.letterSpacing;
+    clone.style.color = cs0.color;
+    clone.style.lineHeight = cs0.lineHeight;
+    document.body.appendChild(clone);
+
+    /* 浅色模式要把黑白反过来：白色遮罩 + 黑色文字；深色模式保持黑罩白字 */
+    var lightMode = document.documentElement.getAttribute('data-theme') === 'light';
+    if (lightMode && typeof resolvedTheme === 'function') {
+      try { lightMode = resolvedTheme() === 'light'; } catch (e) {}
+    }
+    var mask = makeBlackMask({ left: rowRect.left, top: rowRect.top, width: rowRect.width, height: rowRect.height });
+    if (lightMode) mask.style.background = '#ffffff';
+    try {
+      mask.animate([{
+        left: rowRect.left + 'px', top: rowRect.top + 'px', width: rowRect.width + 'px', height: rowRect.height + 'px', borderRadius: '10px'
+      }, {
+        left: '0px', top: '0px', width: window.innerWidth + 'px', height: window.innerHeight + 'px', borderRadius: '0px'
+      }], { duration: 360, easing: PAGE_EASE, fill: 'forwards' });
+    } catch (e) {}
+
+    /* 文字：一开始就是标题样式，从入口位置/大小同时长大并飞向标题位置 */
+    if (target && tRect) {
+      var cs = window.getComputedStyle(target);
+      clone.style.fontSize = cs.fontSize;
+      clone.style.fontWeight = cs.fontWeight;
+      clone.style.letterSpacing = cs.letterSpacing;
+      clone.style.color = lightMode ? '#0a0a0a' : cs.color;
+      clone.style.lineHeight = cs.lineHeight;
+      clone.style.left = tRect.left + 'px';
+      clone.style.top = tRect.top + 'px';
+      var k = start.width / Math.max(1, tRect.width);
+      var dx = start.left - tRect.left;
+      var dy = start.top - tRect.top;
+      try {
+        clone.animate([
+          { transform: 'translate(' + dx + 'px,' + dy + 'px) scale(' + k + ')' },
+          { transform: 'translate(0px,0px) scale(1)' }
+        ], { duration: 360, easing: PAGE_EASE, fill: 'forwards' });
+      } catch (e) {}
+    } else {
+      clone.style.left = start.left + 'px';
+      clone.style.top = start.top + 'px';
+    }
+
+    var cleanupPrep = function () {
+      if (prepHidden && !prepDone) {
+        prepDone = true;
+        try {
+          var v = $('#settings-view');
+          if (v) v.style.visibility = '';
+        } catch (e) {}
+      }
+    };
+
+    setTimeout(function () {
+      /* 铺满后真正切页；文字已在目标位置，直接衔接 */
+      try { action(); } catch (e) {}
+      /* 目标页这时被遮罩完全盖住，可以恢复可视 */
+      if (prepHidden) {
+        prepDone = true;
+        try { var pv = $('#settings-view'); if (pv) pv.style.visibility = ''; } catch (e) {}
+      }
+      if (target) target.style.visibility = 'hidden';
+      setTimeout(function () {
+        try {
+          var fade = mask.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 200, fill: 'forwards' });
+          fade.onfinish = function () {
+            try { if (mask.parentNode) mask.parentNode.removeChild(mask); } catch (e) {}
+            if (target) target.style.visibility = '';
+            try { if (clone.parentNode) clone.parentNode.removeChild(clone); } catch (e) {}
+            cleanupPrep();
+            pageFlyBusy = false;
+          };
+        } catch (e) {
+          try { if (mask.parentNode) mask.parentNode.removeChild(mask); } catch (er) {}
+          if (target) target.style.visibility = '';
+          try { if (clone.parentNode) clone.parentNode.removeChild(clone); } catch (er) {}
+          cleanupPrep();
+          pageFlyBusy = false;
+        }
+      }, 120);
+    }, 380);
+    setTimeout(function () {
+      try { if (mask.parentNode) mask.parentNode.removeChild(mask); } catch (e) {}
+      if (target) target.style.visibility = '';
+      try { if (clone.parentNode) clone.parentNode.removeChild(clone); } catch (e) {}
+      cleanupPrep();
+      pageFlyBusy = false;
+    }, 1000);
+  }
+
+  function bindPageOpenAnims() {
+    var handler = function (e) {
+      var row = e.target.closest ? e.target.closest('[data-collection]') : null;
+      var settingsRow = e.target.closest ? e.target.closest('#btn-settings') : null;
+      if (!row && !settingsRow) return;
+      var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (reduce) return;                       /* 减弱动态时交给原逻辑直接切 */
+      e.preventDefault();
+      e.stopPropagation();
+      if (settingsRow) {
+        runPageOpenAnim(settingsRow, function () { openSettings(); }, function () {
+          return document.querySelector('#settings-view .settings-bar b');
+        }, function () {
+          /* 设置页先不可见地排版，量完位置再藏起来，等遮罩铺满才切 */
+          var v = $('#settings-view');
+          if (v) { v.classList.add('active'); v.style.visibility = 'hidden'; }
+        });
+      } else if (row && row.getAttribute('data-collection')) {
+        var id = row.getAttribute('data-collection');
+        runPageOpenAnim(row, function () { setCollection(id); }, function () {
+          return document.getElementById('collection-title');
+        });
+      }
+    };
+    ['#collection-nav', '#folder-nav', '#other-nav'].forEach(function (sel) {
+      var el = $(sel);
+      if (el) el.addEventListener('click', handler, true);
+    });
+  }
+
+  function cleanupImslpOverlays() {
+    try {
+      var m = document.getElementById('imslp-morph');
+      if (m && m.parentNode) m.parentNode.removeChild(m);
+      var fr = document.querySelectorAll('.imslp-fly-row');
+      for (var i = 0; i < fr.length; i++) fr[i].parentNode.removeChild(fr[i]);
+    } catch (e) {}
+    imslpMorphEl = null;
+    imslpFlyRowEl = null;
+  }
+  /* 入口里「字 + 图标」的实际范围（不含按钮背景/内边距） */
+  function entryRowRect(entryEl) {
+    if (!entryEl) return null;
+    var b = entryEl.querySelector('.imslp-word');
+    var svg = entryEl.querySelector('svg');
+    if (!b || !svg) return null;
+    var rb = b.getBoundingClientRect(), rs = svg.getBoundingClientRect();
+    if (!rb.width || !rs.width) return null;
+    return {
+      left: rb.left, top: Math.min(rb.top, rs.top),
+      width: rs.right - rb.left, height: Math.max(rb.height, rs.height)
+    };
+  }
+  function titleRowRect() {
+    var t = $('#imslp-brand');
+    if (!t) return null;
+    var b = t.querySelector('b');
+    var svg = t.querySelector('svg');
+    if (!b || !svg) return null;
+    var rb = b.getBoundingClientRect(), rs = svg.getBoundingClientRect();
+    if (!rb.width || !rs.width) return null;
+    return {
+      left: rb.left, top: Math.min(rb.top, rs.top),
+      width: rs.right - rb.left, height: Math.max(rb.height, rs.height)
+    };
+  }
+  function makeFlyRow() {
+    var el = document.createElement('div');
+    el.className = 'imslp-fly-row';
+    el.innerHTML = '<b>IMSLP</b><span>联网搜索</span>' +
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2"/><path d="M15.6 15.6L20 20"/></svg>';
+    document.body.appendChild(el);
+    imslpFlyRowEl = el;
+    return el;
+  }
+
+  function openImslpAnimated(originEl) {
+    var page = $('#imslp-page');
+    if (!page) { openImslpPage(); return; }
+    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    var origin = originEl && originEl.getBoundingClientRect ? originEl.getBoundingClientRect() : null;
+    var startRect = entryRowRect(originEl);
+    if (reduce || !origin || !origin.width || !startRect) { openImslpPage(); return; }
+
+    imslpMorphRect = { left: origin.left, top: origin.top, width: origin.width, height: origin.height };
+    imslpEntryRect = { left: startRect.left, top: startRect.top, width: startRect.width, height: startRect.height };
+    cleanupImslpOverlays();
+    openImslpPage();
+    try { closeDrawer(); } catch (e) {}
+
+    var title = $('#imslp-brand');
+    var target = titleRowRect();
+    if (title) title.style.opacity = '0';
+
+    var mask = makePageMask(imslpMorphRect);
+    try {
+      mask.animate([{
+        left: origin.left + 'px', top: origin.top + 'px', width: origin.width + 'px', height: origin.height + 'px', borderRadius: '10px'
+      }, {
+        left: '0px', top: '0px', width: window.innerWidth + 'px', height: window.innerHeight + 'px', borderRadius: '0px'
+      }], { duration: 500, easing: 'cubic-bezier(0.45, 0, 0.25, 1)', fill: 'forwards' });
+    } catch (e) {}
+
+    if (target) {
+      /* 克隆行直接用标题样式，先平移到入口的位置，再原地动回来 —— 大小全程不变，落地零误差 */
+      var fly = makeFlyRow();
+      fly.style.left = target.left + 'px';
+      fly.style.top = target.top + 'px';
+      var dx0 = startRect.left - target.left;
+      var dy0 = startRect.top - target.top;
+      try {
+        fly.animate([
+          { transform: 'translate(' + dx0 + 'px,' + dy0 + 'px)' },
+          { transform: 'translate(0px, 0px)' }
+        ], { duration: 560, easing: 'cubic-bezier(0.45, 0, 0.25, 1)', fill: 'forwards' });
+      } catch (e) {}
+    }
+
+    /* 遮罩铺满、页面加载完 → 淡出遮罩；标题替换成页面里的同一行 */
+    setTimeout(function () {
+      try {
+        var fade = mask.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 280, fill: 'forwards' });
+        fade.onfinish = function () {
+          if (mask.parentNode) mask.parentNode.removeChild(mask);
+          if (title) title.style.opacity = '';
+          if (imslpFlyRowEl && imslpFlyRowEl.parentNode) imslpFlyRowEl.parentNode.removeChild(imslpFlyRowEl);
+          imslpFlyRowEl = null;
+        };
+      } catch (e) {
+        if (mask.parentNode) mask.parentNode.removeChild(mask);
+        if (title) title.style.opacity = '';
+        if (imslpFlyRowEl && imslpFlyRowEl.parentNode) imslpFlyRowEl.parentNode.removeChild(imslpFlyRowEl);
+        imslpFlyRowEl = null;
+      }
+    }, 640);
+
+    /* 兜底：不管动画回调有没有触发，1 秒后一定清掉遮罩和飞行层，页面标题恢复 */
+    setTimeout(function () {
+      cleanupImslpOverlays();
+      if (title) title.style.opacity = '';
+    }, 1050);
+  }
+
+  /* 取消/返回：同一行缩回侧边栏入口，遮罩缩回；侧边栏打开 */
+  function closeImslpAnimated() {
+    var page = $('#imslp-page');
+    if (!page || page.classList.contains('hidden')) return;
+    var reduce = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (reduce || !imslpMorphRect) { closeImslpPage(); return; }
+
+    var from = titleRowRect();
+    var seed = imslpMorphRect;
+    try { document.body.classList.add('drawer-open'); } catch (e) {}
+    cleanupImslpOverlays();
+    closeImslpPage();
+
+    /* 用打开时记下的入口位置：抽屉正在滑入时实时量会量到屏幕外 */
+    var to = imslpEntryRect;
+    if (!to) {
+      var entry = $('#drawer-imslp');
+      to = entryRowRect(entry);
+    }
+    var mask = makePageMask(fullRect());
+    try {
+      mask.animate([{
+        left: '0px', top: '0px', width: window.innerWidth + 'px', height: window.innerHeight + 'px', borderRadius: '0px'
+      }, {
+        left: seed.left + 'px', top: seed.top + 'px', width: seed.width + 'px', height: seed.height + 'px', borderRadius: '10px'
+      }], { duration: 470, easing: 'cubic-bezier(0.45, 0, 0.25, 1)', fill: 'forwards' });
+    } catch (e) {}
+
+    if (from && to) {
+      var fly = makeFlyRow();
+      fly.style.left = from.left + 'px';
+      fly.style.top = from.top + 'px';
+      var dx = to.left - from.left;
+      var dy = to.top - from.top;
+      try {
+        fly.animate([
+          { transform: 'translate(0px, 0px)' },
+          { transform: 'translate(' + dx + 'px,' + dy + 'px)' }
+        ], { duration: 430, easing: 'cubic-bezier(0.45, 0, 0.25, 1)', fill: 'forwards' });
+      } catch (e) {}
+    }
+    setTimeout(function () {
+      cleanupImslpOverlays();
+    }, 500);
+    setTimeout(cleanupImslpOverlays, 800);
+  }
+
+  function openImslpPage() {
+    $('#imslp-page').classList.remove('hidden');
+    App.layerOpenedAt = Date.now();
+    setTimeout(function () { try { $('#imslp-input').focus(); } catch (e) {} }, 120);
+  }
+  function closeImslpPage() { $('#imslp-page').classList.add('hidden'); }
+
+  /* 原生内置浏览器下载完成后回调：直接入库 */
+  window.__importImslpPdf = async function (name, b64) {
+    try {
+      var bin = atob(b64 || '');
+      var u8 = new Uint8Array(bin.length);
+      for (var i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      var fallback = String(name || 'IMSLP 曲谱')
+        .replace(/\.pdf$/i, '')
+        .replace(/^File:/i, '')
+        .replace(/^IMSLP\d+[-_ ]*/i, '')
+        .trim() || 'IMSLP 曲谱';
+
+      /* 曲名：优先用搜索结果里的中文名；没有就联网翻译（对照表只是兜底） */
+      var pending = App.imslpPending || null;
+      var title = '';
+      if (pending && pending.zh) {
+        title = String(pending.zh).split('·')[0].trim();
+      }
+      if (!title && pending && pending.en) {
+        var t1 = await enToZh(pending.en);
+        if (t1) title = t1.split('·')[0].trim();
+      }
+      if (!title) {
+        var t2 = await enToZh(fallback);
+        if (t2) title = t2;
+      }
+      if (!title) title = fallback;
+      App.imslpPending = null;
+
+      loading(true, '正在导入 ' + title + '…');
+      /* 只有 IMSLP 下载的这份走中文名；用户自己导入的曲谱不改名 */
+      pdfDocFromBuffer(title, u8.buffer, { srcName: fallback, srcSize: u8.buffer.byteLength, fromImslp: true }).then(function () {
+        loadingDone();
+        App.nasDirty = true;
+        renderLibrary();
+        toast('已导入：' + title, 1800);
+      }, function (e) {
+        loadingDone();
+        toast('导入失败：' + (e && e.message ? e.message : '未知错误'), 2400);
+      });
+    } catch (e) {
+      loadingDone();
+      toast('导入失败', 2000);
+    }
+  };
+
+  function startCoverPick(docId) {
+    var doc = findDoc(docId);
+    if (!doc) return;
+    closeContextMenu();
+    App.coverPick = { id: docId };
+    openOverview();
+    toast('点一页设为封面 · 点「完成」取消', 2200);
+  }
+
+  function pickCoverFor(docId, pageIdx) {
+    var doc = findDoc(docId);
+    if (!doc) { App.coverPick = null; return; }
+    ensureThumbCanvas(pageIdx).then(function (cv) {
+      if (!cv) { toast('无法生成封面', 1600); return; }
+      try { doc.thumb = cv.toDataURL('image/jpeg', 0.82); } catch (e) {}
+      doc.updatedAt = Date.now();
+      persistDoc(doc);
+      App.nasDirty = true;
+      App.coverPick = null;
+      closeOverview();
+      renderLibrary();
+      toast('封面已更新', 1500);
+    }, function () { toast('无法生成封面', 1600); });
+  }
+
+  /* 通知栏「取消」按钮 → 回到应用后走这里 */
+  window.__cancelSync = function () {
+    if (!App.syncing) return;
+    App.taskCancelled = true;
+    toast('正在取消同步…', 1600);
+    try { if (window.ScoreStand && ScoreStand.davAbort) ScoreStand.davAbort(); } catch (e) {}
+  };
 
   function trashDoc(id) {
     var doc = findDoc(id);
@@ -3151,6 +4263,7 @@
         { icon: 'share', label: '分享', action: function () { openShareSheet(id); } },
         { icon: 'edit', label: '重命名', action: function () { renameDoc(id); } },
         { icon: 'move', label: '移动到文件夹', action: function () { moveDoc(id); } },
+        { icon: 'image', label: '设置封面', action: function () { startCoverPick(id); } },
         { icon: doc.favorite ? 'fav' : 'fav', label: doc.favorite ? '取消收藏' : '加入收藏', action: function () { toggleFavorite(id); } },
         { icon: 'select', label: '选择', action: function () { enterSelection(id); } },
         { icon: 'trash', label: '删除', danger: true, action: function () { deleteDocsFlow([id]); } }
@@ -3304,6 +4417,16 @@
 
   function deleteDocsFlow(ids) {
     if (!ids || !ids.length) return;
+    /* 最近删除里：直接永久删除，提示语按用户要求 */
+    if (App.collection === 'trash') {
+      openConfirm({
+        title: '确定要删除吗？',
+        text: '将会在本机永久删除该文件。',
+        confirmLabel: '删除', destructive: true,
+        onConfirm: function () { permanentlyDeleteDocs(ids.slice()); }
+      });
+      return;
+    }
     var folder = findFolder(App.collection);
     if (folder) {
       openSheet('删除 ' + ids.length + ' 项', [
@@ -3318,6 +4441,21 @@
       return;
     }
     confirmTrashDocs(ids);
+  }
+
+  function permanentlyDeleteDocs(ids) {
+    var n = 0;
+    ids.forEach(function (id) {
+      var doc = findDoc(id);
+      if (!doc) return;
+      App.docs = App.docs.filter(function (d) { return d.id !== id; });
+      try { dbDelete('docs', id).catch(warnPersist); } catch (e) {}
+      try { deletePagesOfDoc(id); } catch (e) {}
+      n++;
+    });
+    exitSelection();
+    renderLibrary();
+    toast('已永久删除 ' + n + ' 本', 1500);
   }
 
   function askTrashDoc(id) {
@@ -3505,6 +4643,12 @@
     App.syncUI.ratio = ratio || 0;
     syncRing(true, App.syncUI.ratio);
     if (App.syncUI.visible) taskProgress(true, App.syncUI.text, App.syncUI.ratio);
+    /* 进度同时发到通知栏：首次大量同步时用户可以在后台看进度，不用停在前台 */
+    try {
+      if (window.ScoreStand && typeof window.ScoreStand.syncProgress === 'function') {
+        window.ScoreStand.syncProgress(Math.round((App.syncUI.ratio || 0) * 100), App.syncUI.text || '同步中…');
+      }
+    } catch (e) {}
   }
   function showSyncProgress() {
     if (!App.syncing) return;
@@ -3978,6 +5122,8 @@
     }
   }
 
+  /* 设置页返回：和联网搜索一样 —— 黑罩从整屏缩回侧边栏那一行，
+     「设置」两个字飞回侧边栏，侧边栏打开并保持打开。 */
   function closeSettingsView() {
     if (App.view !== 'settings') return;
     var v = $('#settings-view');
@@ -3986,13 +5132,55 @@
       App.view = App.prevView || 'library';
       App.prevView = 'library';
     };
-    if (MOTION_ON && v.animate) {
-      var a = v.animate([
-        { opacity: 1, transform: 'translate3d(0,0,0)' },
-        { opacity: 0, transform: 'translate3d(30px,0,0)' }
-      ], { duration: 240, easing: MOTION_EASE, fill: 'both' });
-      a.onfinish = function () { a.cancel(); done(); };
-    } else done();
+    if (!MOTION_ON) { done(); return; }
+
+    var title = v.querySelector('.settings-bar b');
+    var from = textBoxOf(title);
+    var entryRow = document.getElementById('btn-settings');
+    var toEl = entryRow ? (entryRow.querySelector('span') || entryRow) : null;
+    var to = toEl ? textBoxOf(toEl) : null;
+
+    /* 侧边栏打开并保持 */
+    try { document.body.classList.add('drawer-open'); } catch (e) {}
+    var mask = makePageMask(fullRect());
+    done();                              /* 页面先藏到遮罩后面 */
+
+    if (from && to) {
+      var cs = window.getComputedStyle(title);
+      var clone = document.createElement('div');
+      clone.className = 'page-fly-text';
+      clone.textContent = (title.textContent || '').trim();
+      clone.style.fontSize = cs.fontSize;
+      clone.style.fontWeight = cs.fontWeight;
+      clone.style.letterSpacing = cs.letterSpacing;
+      clone.style.color = isLightTheme() ? '#0a0a0a' : cs.color;
+      clone.style.lineHeight = cs.lineHeight;
+      clone.style.left = from.left + 'px';
+      clone.style.top = from.top + 'px';
+      document.body.appendChild(clone);
+      var k = to.width / Math.max(1, from.width);
+      try {
+        clone.animate([
+          { transform: 'translate(0px, 0px) scale(1)' },
+          { transform: 'translate(' + (to.left - from.left) + 'px,' + (to.top - from.top) + 'px) scale(' + k + ')' }
+        ], { duration: 470, easing: PAGE_EASE, fill: 'forwards' });
+      } catch (e) {}
+      setTimeout(function () { try { if (clone.parentNode) clone.parentNode.removeChild(clone); } catch (e) {} }, 520);
+      setTimeout(function () { try { if (clone.parentNode) clone.parentNode.removeChild(clone); } catch (e) {} }, 850);
+    }
+
+    var rowRect = entryRow ? rectWithoutAncestorTranslate(entryRow) : null;
+    try {
+      if (rowRect) {
+        mask.animate([{
+          left: '0px', top: '0px', width: window.innerWidth + 'px', height: window.innerHeight + 'px', borderRadius: '0px'
+        }, {
+          left: rowRect.left + 'px', top: rowRect.top + 'px', width: rowRect.width + 'px', height: rowRect.height + 'px', borderRadius: '10px'
+        }], { duration: 470, easing: PAGE_EASE, fill: 'forwards' });
+      }
+    } catch (e) {}
+    setTimeout(function () { try { if (mask.parentNode) mask.parentNode.removeChild(mask); } catch (e) {} }, 520);
+    setTimeout(function () { try { if (mask.parentNode) mask.parentNode.removeChild(mask); } catch (e) {} }, 850);
   }
 
   function backFromSettings() {
@@ -4002,25 +5190,6 @@
 
   /* ---------------- 设置 / 排序 ---------------- */
 
-  /* 手动重新识别：把全库标成「没算过」，重新排队读第一页 */
-  function reprofileAllDocs() {
-    var docs = App.docs.filter(function (d) {
-      if (d.deletedAt || d.kind === 'demo') return false;
-      return (d.kind === 'pdf' && d.buffer) || (d.kind === 'images' && d.blobs && d.blobs.length);
-    });
-    if (!docs.length) { toast('库里还没有可识别的曲谱', 1600); return; }
-    openConfirm({
-      title: '重新识别曲谱信息？',
-      text: '会重读每本谱的第一页，更新作曲和调号。共 ' + docs.length + ' 本，可能要一两分钟。',
-      confirmLabel: '开始', destructive: false, onConfirm: function () {
-        docs.forEach(function (d) { d.profiled = 0; persistDoc(d); });
-        App.profScan = { done: 0, total: docs.length };
-        queueProfileScan(docs);
-        renderSettings();
-        toast('已开始重新识别 ' + docs.length + ' 本', 1800);
-      }
-    });
-  }
 
   function openSortSheet() {
     /* 正序 / 逆序 放在最上面：先定方向，再选按什么排 */
@@ -5234,6 +6403,14 @@
      拿里面的英文/意大利文短语去查词典。歌词是中文，天然被过滤掉，
      所以「不要把歌词也算进来」这一条不需要额外规则。
      扫描件没有文字层，这里就什么都不显示，不影响阅读。 */
+  /* 去重音：più → piu、mässig → massig、très → tres，保证带重音的谱面也能查表 */
+  function deaccent(t) {
+    return String(t || '')
+      .replace(/[àáâãäåā]/g, 'a').replace(/[èéêëē]/g, 'e').replace(/[ìíîïī]/g, 'i')
+      .replace(/[òóôõöøō]/g, 'o').replace(/[ùúûüū]/g, 'u').replace(/ç/g, 'c')
+      .replace(/ñ/g, 'n').replace(/ß/g, 'ss').replace(/æ/g, 'ae').replace(/œ/g, 'oe');
+  }
+
   var TERMS = {
     'conanima':'有生气地','con anima':'有生气地','con animo':'有精神地',
     'affrettando':'渐快','affrettando assai':'很快地渐快','affrett':'渐快',
@@ -5310,6 +6487,101 @@
   };
 
 
+  /* —— 2026-12-12 大扩充：常见速度/表情/奏法（意/法/德），键统一去重音、小写 —— */
+  Object.assign(TERMS, {
+    /* 速度与变化（含 più/meno/un poco 组合） */
+    'piu mosso':'稍快','poco piu mosso':'稍快一点','un poco piu mosso':'稍快一点',
+    'molto piu mosso':'大幅加快','assai piu mosso':'明显加快','piu vivo':'更活泼',
+    'un poco piu vivo':'稍更活泼','piu lento':'更慢','poco piu lento':'稍慢一点',
+    'molto piu lento':'大幅放慢','un poco meno mosso':'稍慢一点','poco meno mosso':'稍慢一点',
+    'molto meno mosso':'大幅放慢','meno vivo':'不那么活泼','tempo comodo':'舒适的速度',
+    'tempo ordinario':'常速','tempo solito':'按通常速度','a tempo comodo':'舒适地回原速',
+    'senza tempo':'不按拍','ad lib':'自由处理','a discrezione':'按演奏者处理',
+    'incalzando':'步步紧逼','serrando':'加紧','string. e cresc.':'加紧并渐强',
+    'slargando':'逐渐放宽','slentando':'逐渐放慢','trattenuto':'延住','trattenendo':'拖住',
+    'sostenendo':'保持并延续','allargando':'逐渐宽广','allarg.':'逐渐宽广',
+    'affrett.':'渐快','accel. e cresc.':'渐快并渐强','rit. e dim.':'渐慢并渐弱',
+    'rall. e dim.':'渐慢并渐弱','dim. e rall.':'渐弱并渐慢','cresc. e rall.':'渐强并渐慢',
+    /* 均匀、连贯、表情 */
+    'con egualmente':'均匀地','egualmente':'均匀地','eguale':'均匀','con uguale':'均匀地',
+    'equabile':'平稳均匀','uniforme':'均匀','uniformemente':'均匀地',
+    'dolce':'柔美地','dolcissimo':'极其柔美','dolcezza':'柔美','con dolcezza':'柔美地',
+    'soave':'温柔','soavita':'温柔','soavemente':'温柔地','gentile':'温雅','gentilmente':'温雅地',
+    'vezzoso':'娇柔','vezzosamente':'娇柔地','semplice':'朴素地','semplicemente':'朴实地',
+    'modesto':'谦和','modestamente':'谦和地','schietto':'纯真','schiettezza':'纯真',
+    'tenero':'温柔','teneramente':'温柔地','amabile':'和蔼','amabilmente':'和蔼地',
+    'affettuoso':'深情地','affettuosamente':'深情地','amoroso':'柔情地','amorosamente':'柔情地',
+    'appassionato':'热情地','appassionatamente':'热情地','con passione':'充满激情地',
+    'con affetto':'深情地','con amore':'充满爱意地','con calore':'热情地','ardente':'炽热地',
+    'fervido':'热烈地','con fuoco':'热情如火地','fuocoso':'火热地','impetuoso':'猛烈地',
+    'irato':'愤怒地','collerico':'暴躁地','furente':'狂怒地','furioso':'狂怒地',
+    'frenetico':'狂热地','delirante':'发狂地','tempestoso':'暴风雨般地','tumultuoso':'喧嚣地',
+    'tranquillo':'安静地','tranquillamente':'安静地','quieto':'安静地','quiete':'安静',
+    'calmo':'平静地','calmato':'平静下来','calmando':'逐渐平静','placido':'宁静地',
+    'riposato':'安详地','riposo':'休止','sognando':'如梦般地','estatico':'出神地',
+    'rapito':'入迷地','contemplativo':'沉思地','meditativo':'冥想地','pensieroso':'沉思地',
+    'misterioso':'神秘地','misteriosamente':'神秘地','mistico':'神秘地','religioso':'虔诚地',
+    'sacro':'神圣地','liturgico':'礼仪地','celestiale':'天国般地','angelico':'天使般地',
+    'drammatico':'戏剧性地','patetico':'悲怆地','tragico':'悲剧性地','funebre':'葬礼般地',
+    'lacrimoso':'含泪地','lamentoso':'哀诉地','elegiaco':'哀歌般地','doloroso':'悲痛地',
+    'dolente':'痛苦地','triste':'悲伤地','tristamente':'悲伤地','malinconico':'忧郁地',
+    'lugubre':'阴郁地','mesto':'哀伤地','mestamente':'哀伤地','addolorato':'悲痛地',
+    'deciso':'果断地','decisamente':'果断地','risoluto':'坚决地','risolutamente':'坚决地',
+    'fermo':'坚定地','fermamente':'坚定地','energico':'有力地','energicamente':'有力地',
+    'vigoroso':'强有力地','vigorosamente':'强有力地','robusto':'雄壮地','possente':'强有力地',
+    'maestoso':'庄严地','maestosamente':'庄严地','solenne':'庄重地','solenne e maestoso':'庄严而宏伟',
+    'grandioso':'宏伟地','grandiosamente':'宏伟地','pomposo':'华丽地','trionfale':'凯旋地',
+    'vittorioso':'胜利地','marziale':'进行曲风格','guerriero':'尚武地','bellicoso':'好战地',
+    'nobile':'高贵地','nobilmente':'高贵地','superbo':'傲慢地','altero':'高傲地','sdegnoso':'蔑视地',
+    'fiero':'骄傲地','orgoglioso':'自豪地','franco':'坦率地','francamente':'坦率地',
+    'declamando':'朗诵般地','narrante':'叙述般地','parlando':'说话般地','recitando':'吟诵般地',
+    'mormorando':'低语般地','sospirando':'叹息般地','singhiozzando':'抽泣般地',
+    'brillante':'辉煌地','brillantemente':'辉煌地','luminoso':'明亮地','sonoro':'响亮地',
+    'risuonante':'回响地','squillante':'嘹亮地','campanellante':'如钟声般',
+    'giocoso':'欢快地','giubiloso':'欢欣地','festoso':'节日般地','festivo':'节日般地',
+    'tripudiante':'狂喜地','gioioso':'喜悦地','con gioia':'欢欣地','allegramente':'愉快地',
+    'scherzando':'诙谐地','scherzosamente':'诙谐地','capriccioso':'随想地','bizzarro':'古怪地',
+    'leggiero':'轻巧地','leggierissimo':'极其轻巧','leggiadro':'优美地','grazioso':'优雅地',
+    'graziosamente':'优雅地','agile':'敏捷地','agilmente':'敏捷地','volante':'飞驰般地',
+    'volando':'飞驰般地','corrente':'流畅地','scorrevole':'流畅地','fluente':'流畅地',
+    'pastorale':'田园风','pastorale e semplice':'田园而朴素','campestre':'田园风','bucolico':'牧歌风',
+    'notturno':'夜曲风','mattutino':'晨间地','vespertino':'黄昏地','autunnale':'秋意地',
+    'lusingando':'抚慰地','carezzevole':'爱抚地','con delicatezza':'精致地','delicato':'精致地',
+    'delicatamente':'精致地','grazia':'优雅','con grazia':'优雅地','con eleganza':'典雅地',
+    'elegante':'典雅地','raffinato':'精致地','squisito':'精美地',
+    /* 演奏法/弓法/踏板 */
+    'spiccato':'跳弓','saltando':'跳弓','staccatissimo':'极断奏','martellato':'棰击般',
+    'portamento':'滑音','gliss.':'滑音','arpegg.':'琶音','trem.':'震音','ferm.':'延长',
+    'sul tasto':'靠指板','sul ponticello':'靠近琴马','coll arco':'用弓','archet':'用弓',
+    'con sordina':'加弱音器','senza sordina':'去掉弱音器','con sordino':'加弱音器',
+    'senza sordino':'去掉弱音器','sourdine':'弱音器','sans sourdine':'去掉弱音器',
+    'ped.':'踩踏板','senza ped.':'松开踏板','con pedale':'用踏板','senza pedale':'不用踏板',
+    'mit pedal':'用踏板','ohne pedal':'不用踏板','una corda':'弱音踏板','tre corde':'放开弱音踏板',
+    'mano sinistra':'左手','mano destra':'右手','m.s.':'左手','m.d.':'右手',
+    'div.':'分奏','divisi':'分奏','uniti':'合奏','tutti':'全奏','soli':'独奏声部',
+    'ossia':'或可奏','come sopra':'如上','come prima':'如初','segue':'紧接下一段',
+    'attacca':'紧接下一段','volti subito':'赶快翻页','v.s.':'赶快翻页',
+    'da capo':'从头反复','d.c.':'从头反复','dal segno':'从记号处反复','d.s.':'从记号处反复',
+    'al fine':'到结束','al coda':'到尾声','fine':'结束','coda':'尾声',
+    /* 法语（常见于法国版乐谱） */
+    'doucement':'柔美地','tres doux':'非常柔和','tres douce':'非常柔和',
+    'modere':'中速','moderement':'中速地','vif':'活泼','vite':'快速','lent':'慢','lentement':'缓慢地',
+    'anime':'活跃地','avec expression':'有表情地','avec mouvement':'带运动感',
+    'au mouvement':'回原速','en mesure':'按拍','plus vite':'更快','moins vite':'更慢',
+    'retenu':'放慢','cedez':'渐慢','serrez':'加紧','leger':'轻巧','legerement':'轻巧地',
+    'gracieux':'优雅','chaleureux':'温暖地','douloureux':'痛苦地','mysterieux':'神秘地',
+    'soutenu':'持续地','marque':'强调','detache':'断奏','lie':'连奏','pique':'跳音',
+    'glisse':'滑音','sans rigueur':'不严格按拍','avec abandon':'纵情地','avec ivresse':'陶醉地',
+    /* 德语（常见于德国/奥地利版乐谱） */
+    'massig':'中速','lebhaft':'活泼地','langsam':'缓慢地','schnell':'快速地','zart':'轻柔地',
+    'mit ausdruck':'有表情地','bewegt':'流动地','ruhig':'安静地','kraftig':'有力地',
+    'allmahlich':'逐渐地','immer schneller':'越来越快','immer langsamer':'越来越慢',
+    'nach und nach':'逐渐地','ausdrucksvoll':'富有表情地','lieblich':'可爱地',
+    'getragen':'庄重徐缓地','fliessend':'流畅地','sehr':'很','etwas':'稍','mehr':'更','weniger':'较少',
+    'nicht zu schnell':'不要太快','nicht zu langsam':'不要太慢','wieder':'再现','wie oben':'如上',
+    'wie fruher':'如初','zeitmass':'速度','hauptzeitmass':'主要速度','ohne':'没有','mit':'带'
+  });
+
   /* 编辑距离 1 的模糊匹配：OCR 常把字母认错（ANDANTE → ANDENTE）。
      命中唯一候选 → 用黄色标出并提示确认；多个候选 → 全部列出来让用户选。 */
   function edit1(a, b) {
@@ -5332,7 +6604,7 @@
     if (!TERM_FLAT) {
       TERM_FLAT = {};
       Object.keys(TERMS).forEach(function (k) {
-        var f = k.replace(/[^a-z]/g, '');      // 去掉空格和标点：col canto → colcanto
+        var f = deaccent(k).replace(/[^a-z]/g, '');   // 去空格/标点/重音：col canto → colcanto
         if (f && !TERM_FLAT[f]) TERM_FLAT[f] = TERMS[k];
       });
     }
@@ -5352,7 +6624,7 @@
     if (!TERM_SKEL) {
       TERM_SKEL = {};
       Object.keys(TERMS).forEach(function (k) {
-        var s = ocrSkel(k);
+        var s = ocrSkel(deaccent(k));
         if (s && !TERM_SKEL[s]) TERM_SKEL[s] = TERMS[k];
       });
     }
@@ -5403,20 +6675,37 @@
       .replace(/\s+/g, ' ')
       .trim();
     if (!k || k.length > 48) return '';
+    k = deaccent(k);
     if (TERMS[k]) return TERMS[k];
     /* OCR 经常把词间空格吞掉（col canto → colcnnto），去掉空格再查一遍 */
-    var flat = k.replace(/[^a-z]/g, '');
+    var flat = deaccent(k).replace(/[^a-z]/g, '');
     var fk = flatKeys();
     if (fk[flat]) return fk[flat];
     /* 再容忍固定的 OCR 误读（rn/m、0/o、1/l …）：归一化后再比一次 */
-    var sk = ocrSkel(k);
+    var sk = ocrSkel(deaccent(k));
     var sm = skelKeys();
     if (sk && sm[sk]) return sm[sk];
     /* 短语里带修饰词时（poco cresc. 等）退一步查核心词。
        拼接相邻词时不能走这条：否则 "cresc. a" 会先命中「渐强」，
        把整句 "cresc. a poco a poco" 截断成一地碎片。 */
-    var parts = k.split(' ');
-    if (!strict && parts.length > 1 && TERMS[parts[0]]) return TERMS[parts[0]];
+    if (strict) return '';
+    /* 短语优先：从最长组合开始找，例如 "un poco piu mosso" / "con egualmente" */
+    var parts = k.split(' ').filter(function (x) { return !!x; });
+    for (var n = Math.min(5, parts.length); n >= 2; n--) {
+      for (var i2 = 0; i2 + n <= parts.length; i2++) {
+        var ph = parts.slice(i2, i2 + n).join(' ');
+        if (TERMS[ph]) return TERMS[ph];
+        var phf = deaccent(ph).replace(/[^a-z]/g, '');
+        if (fk[phf]) return fk[phf];
+      }
+    }
+    /* 再退到单词级：取先出现的已知词 */
+    for (var j = 0; j < parts.length; j++) {
+      var w = parts[j];
+      if (TERMS[w]) return TERMS[w];
+      var wf = deaccent(w).replace(/[^a-z]/g, '');
+      if (fk[wf]) return fk[wf];
+    }
     return '';
   }
 
@@ -5584,7 +6873,7 @@
       for (var qj = qi + 1; qj < list.length && qj <= qi + 4; qj++) {
         var nx = list[qj];
         if (!nx || Math.abs(nx.y - base.y) > 0.022) break;
-        if (nx.x - x1 > base.h * 3) break;              // 间隔太大，不是同一个短语
+        if (nx.x - x1 > base.h * 6) break;              // 间隔太大，不是同一个短语
         acc += ' ' + String(nx.t || '');
         x1 = nx.x + nx.w;
         var zj = termZh(acc, true);                     // 整句命中才算，别截半句
@@ -5797,7 +7086,20 @@
 
   function termsBusy(on) {
     var b = $('#btn-terms');
-    if (b) b.classList.toggle('loading', !!on);
+    var el = document.getElementById('term-spin');
+    if (on && b) {
+      if (!el) {
+        el = document.createElement('div');
+        el.id = 'term-spin';
+        document.body.appendChild(el);
+      }
+      var r = b.getBoundingClientRect();
+      el.style.left = (r.left + 6) + 'px';
+      el.style.top = (r.top + 6) + 'px';
+      el.style.display = 'block';
+    } else if (el) {
+      el.style.display = 'none';
+    }
   }
 
   /* ===== 术语：屏幕坐标渲染 =====
@@ -5817,7 +7119,8 @@
       el = document.createElement('div');
       el.id = 'term-overlay';
       el.className = 'term-overlay';
-      document.body.appendChild(el);
+      var host = document.getElementById('reader-view') || document.body;
+      host.appendChild(el);
     }
     return el;
   }
@@ -5887,6 +7190,7 @@
     });
     console.log('TERM paint chips=' + ov.children.length);
     logTermLabels(ov);
+    if (n > 0) termsBusy(false);
   }
 
   var lastTermLog = '';
@@ -6758,12 +8062,12 @@
      上推进，主线程去解析 PDF 也推得动；遮罩后面同步渲染阅读器，画好之后只做
      一次 opacity 交叉。退出反向：整块遮罩缩回卡片，全程不碰排版。 */
 
-  var COVER_OPEN_MS = 340;
-  var COVER_CLOSE_MS = 280;
+  var COVER_OPEN_MS = 420;
+  var COVER_CLOSE_MS = 340;
   var COVER_FADE_MS = 180;
   /* 前后都留了加速段：曲线太陡（原来那版前 1/4 就跑完 9 成）看起来像「一下弹开」，
      看不出矩形在长大；这条在 340ms 里把「小 → 大」均匀摊开，末段再软收 */
-  var COVER_EASE = 'cubic-bezier(0.42, 0, 0.18, 1)';
+  var COVER_EASE = 'cubic-bezier(0.5, 0, 0.18, 1)';   /* 慢-快-慢：开/关缩略图都用这一条 */
   var COVER_RADIUS = 7;       // 与 .doc-cover 一致：起点那一帧四角严丝合缝
 
   /* 遮罩层：整屏容器，背景就是阅读器底色。缩到卡片那块时背景一起被缩掉，
@@ -6859,13 +8163,16 @@
   }
 
   /* 控件错峰浮出：先看到纸，再看到上下栏（收起时反向淡没） */
+  /* 顶部工具栏从上方慢慢滑下、底部工具栏从下方慢慢升上来，同时渐入 */
   function fadeReaderChrome(delay, duration, fadeOut) {
     $$('#reader-view .reader-bar').forEach(function (bar) {
       if (!bar.animate) return;
+      var isTop = bar.classList.contains('reader-top');
+      var off = isTop ? -28 : 28;
       var a = bar.animate(fadeOut
-        ? [{ opacity: 1, transform: 'translateX(0)' }, { opacity: 0, transform: 'translateX(10px)' }]
-        : [{ opacity: 0, transform: 'translateX(18px)' }, { opacity: 1, transform: 'translateX(0)' }],
-        { duration: duration, delay: delay, easing: 'cubic-bezier(0.22, 0.9, 0.24, 1)', fill: 'both' });
+        ? [{ opacity: 1, transform: 'translateY(0)' }, { opacity: 0, transform: 'translateY(' + (-off * 0.5) + 'px)' }]
+        : [{ opacity: 0, transform: 'translateY(' + off + 'px)' }, { opacity: 1, transform: 'translateY(0)' }],
+        { duration: duration, delay: delay, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' });
       a.onfinish = function () { try { a.cancel(); } catch (e) {} };
     });
   }
@@ -7315,6 +8622,7 @@
         if (document.getElementById('thumb-menu')) { closeThumbMenu(); return; }
         if (Date.now() - (App.longPressAt || 0) < 700) return;
         var target = Number(btn.getAttribute('data-thumb'));
+        if (App.coverPick) { pickCoverFor(App.coverPick.id, target); return; }
         if (thumbSelect.on) { toggleThumbSelect(target); return; }
         var dir = target === App.index ? 0 : (target > App.index ? 1 : -1);
         App.index = target;
@@ -7478,12 +8786,20 @@
     else if (ar.bottom > lr.bottom) list.scrollTop += (ar.bottom - lr.bottom);
   }
 
+  var overviewAnchorRect = null;
   function openOverview() {
     try { setBarsMode('normal'); } catch (e) {}
     if (thumbSelect.on) setThumbSelectMode(false);
     // 开谱时为了不压帧，缩略图列表是延后建的；万一还没建就直接补一次
     if (!$('#thumb-list').children.length) renderThumbList();
+    overviewAnchorRect = popAnchorRect;
     $('#overview-backdrop').classList.remove('hidden');
+    requestAnimationFrame(function () {
+      try {
+        var ov = document.querySelector('#overview-backdrop .page-overview');
+        popupFromAnchor(ov, overviewAnchorRect);
+      } catch (e) {}
+    });
     highlightThumb();
     /* 面板先滑上来（340ms），落定后再开始补图：
        既不会在滑入过程中一张张往外蹦，也不会把主线程堵在开面板这一帧 */
@@ -7493,12 +8809,21 @@
   }
 
   function closeOverview() {
+    if (App.coverPick) App.coverPick = null;
     try { syncBarsForReader(); } catch (e) {}
     closeThumbMenu();
-    $('#overview-backdrop').classList.add('hidden');
     thumbQueue.length = 0;
     clearTimeout(thumbTimer);
     syncVolumeMode();
+    var bd = $('#overview-backdrop');
+    var ov = document.querySelector('#overview-backdrop .page-overview');
+    if (ov && overviewAnchorRect && !bd.classList.contains('hidden')) {
+      var anchor = overviewAnchorRect;
+      overviewAnchorRect = null;
+      popupToAnchor(ov, anchor, function () { bd.classList.add('hidden'); });
+    } else {
+      bd.classList.add('hidden');
+    }
   }
 
   /* ---------------- 阅读器开合 ---------------- */
@@ -7562,7 +8887,12 @@
     calState = { phase: 'right', count: 0, ch: { right: [], left: [] }, done: false };
     var el = $('#wink-cal');
     el.classList.remove('hidden');
-    requestAnimationFrame(function () { el.classList.add('show'); });
+    el.classList.add('show');
+    try {
+      var ca = el.animate([{ transform: 'translateX(100%)' }, { transform: 'translateX(0)' }],
+        { duration: 360, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' });
+      ca.onfinish = function () { try { ca.cancel(); } catch (e) {} };
+    } catch (e) {}
     $('#wcal-check').classList.remove('show');
     setCalPhase('right');
     if (window.ScoreStand && typeof window.ScoreStand.setWinkCalibrate === 'function') {
@@ -7593,8 +8923,15 @@
       try { window.ScoreStand.setWink(false); } catch (e) {}
     }
     App.winkOn = keep;
-    el.classList.remove('show');
-    setTimeout(function () { el.classList.add('hidden'); }, 220);
+    try {
+      var co = el.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(100%)' }],
+        { duration: 320, easing: 'cubic-bezier(0.45, 0, 0.25, 1)', fill: 'both' });
+      co.onfinish = function () {
+        try { co.cancel(); } catch (e) {}
+        el.classList.add('hidden');
+        el.classList.remove('show');
+      };
+    } catch (e) { el.classList.add('hidden'); el.classList.remove('show'); }
   }
 
   /* 原生报的是「画面方向」，不一定等于用户以为的方向 —— 正好用来暴露映射反了 */
@@ -7797,15 +9134,26 @@
   }
 
   /* 原生校准完成：把算出来的灵敏度写回偏好 */
-  /* 导出日志：拼一份诊断快照，复制到剪贴板（不在页面里显示全文） */
-  function exportLog() {
+  /* 拼一份诊断快照（已脱敏）；设置里的页面直接显示，复制按钮再调 exportLog */
+  function buildDiagnosticLog() {
     var SB = window.ScoreStand || {};
     var diag = '';
     if (typeof SB.getWinkDiag === 'function') {
       try { diag = SB.getWinkDiag(); } catch (e) {}
     }
+    /* 脱敏：隐藏 NAS 地址/账号、曲谱文件名、长数字串，只保留排查问题需要的信息 */
+    function maskText(t) {
+      return String(t || '')
+        .replace(/https?:\/\/[^\s]+/gi, '***')
+        .replace(/[^\s:：]*\.(pdf|png|jpe?g|zip|fscore)/gi, '***.$1')
+        .replace(/\b\d{5,}\b/g, '***');
+    }
+    var syncErr = (App.syncErrors || []).map(function (x) { return maskText(String(x).split('：')[0]); });
+    var recentErr = (window.__diagErrors || []).slice(-10).map(function (x) {
+      return maskText(x.msg) + ' @' + maskText(x.src);
+    });
     var lines = [
-      '翻个谱诊断日志',
+      '翻个谱诊断日志（已脱敏）',
       '版本: ' + (App.version || '?'),
       '时间: ' + new Date().toString(),
       'UA: ' + navigator.userAgent,
@@ -7816,8 +9164,18 @@
       '扭头灵敏度: ' + (App.prefs.sensLevel || 2),
       '方向对调: ' + (App.prefs.winkSwap ? '是' : '否'),
       '已校准: ' + (App.prefs.blinkCal ? '是' : '否'),
-      '原生: ' + (diag || '无')
+      '书库: ' + (App.docs || []).filter(function (d) { return !d.deletedAt; }).length + ' 本 · ' + (App.folders || []).length + ' 个文件夹',
+      'NAS: ' + (App.prefs.nasUrl ? '已配置（地址已脱敏）' : '未配置'),
+      '自动同步: ' + (App.prefs.autoSync ? '开' : '关'),
+      '同步错误: ' + (syncErr.length ? syncErr.join(' | ') : '无'),
+      '最近错误: ' + (recentErr.length ? '\n  ' + recentErr.join('\n  ') : '无'),
+      '原生: ' + maskText(diag || '无')
     ].join('\n');
+    return lines;
+  }
+  function exportLog() {
+    var SB = window.ScoreStand || {};
+    var lines = buildDiagnosticLog();
     if (typeof SB.copyText === 'function') {
       try { SB.copyText(lines); toast('日志已复制到剪贴板', 1800); return; } catch (e) {}
     }
@@ -7916,9 +9274,26 @@
   };
 
   function showView(name) {
+    if (name === 'library') {
+      try {
+        termsOn = false;
+        App.prefs.showTerms = false;
+        clearTimeout(termScanTimer);
+        clearTerms();
+        termsBusy(false);
+        syncTermsBtn();
+      } catch (e) {}
+    }
     App.view = name;
     $('#library-view').classList.toggle('active', name === 'library');
     $('#reader-view').classList.toggle('active', name === 'reader');
+    /* 进阅读器 / 回曲谱库时，都把「译」按钮状态和实际开关对齐：
+       否则上次开着翻译退出后，图标会亮蓝但其实没生效 */
+    try {
+      if (name !== 'reader') { termsOn = false; App.prefs.showTerms = false; }
+      syncTermsBtn();
+      termsBusy(false);
+    } catch (e) {}
     if (name === 'reader') balanceReaderBar();
     try { syncBarsForReader(); } catch (e) {}
     syncVolumeMode();
@@ -8005,7 +9380,7 @@
             commitHeld();
             paperFallback();
             renderThumbList();
-            fadeReaderChrome(0, 210, false);
+            fadeReaderChrome(0, 300, false);
             return;
           }
           // 遮罩已经铺满整屏：底下的纸画好了才交叉，绝不把白纸或底色露出来
@@ -8021,7 +9396,7 @@
             var go = function () {
               if (App.view !== 'reader') return;
               // 控件跟遮罩一起浮出来，不能提前淡入——那是淡在遮罩底下，白做
-              fadeReaderChrome(60, 220, false);
+              fadeReaderChrome(80, 380, false);
               fadeCoverOut(cover.el, function () {
                 showView('reader');
                 scheduleThumbList();
@@ -8063,6 +9438,7 @@
     flushNoteSave();
     clearSession();
     scheduleAutoSync(3500);
+    var closingId = App.currentId;
     if (App.readerPushed && history.state && history.state.reader) {
       history.back();
     } else {
@@ -8071,6 +9447,35 @@
         App.readerPushed = false;
       });
     }
+    setTimeout(function () { maybePromptRemoteDeleted(closingId); }, 750);
+  }
+
+  /* 正在读的谱被其他设备在云端删掉：退出阅读器后问「保留 / 删除」 */
+  function maybePromptRemoteDeleted(id) {
+    var doc = findDoc(id);
+    if (!doc || !doc.pendingRemoteDelete) return;
+    var ts = doc.pendingRemoteDelete;
+    delete doc.pendingRemoteDelete;
+    persistDoc(doc);
+    openConfirm({
+      title: '检测到云同步已删除该文档',
+      name: doc.name,
+      text: '其他设备在云同步里删除了这本谱。\n\n保留：本机继续保留，下次同步会重新上传；\n删除：放进「最近删除」，之后仍可恢复。',
+      confirmLabel: '删除', cancelLabel: '保留', destructive: true, confirmRight: true,
+      onCancel: function () {
+        doc.updatedAt = Date.now();
+        doc.nasMetaAt = 0;
+        persistDoc(doc);
+        App.nasDirty = true;
+        toast('已保留，下次同步会重新上传', 1900);
+      },
+      onConfirm: function () {
+        doc.deletedAt = Date.now();
+        persistDoc(doc);
+        renderLibrary();
+        toast('已删除', 1400);
+      }
+    });
   }
 
   /* 总览的缩略图列表（一本 120 页就是 120 个节点 + 120 次监听）不在进场时建：
@@ -8723,7 +10128,26 @@
     App.note.on = !!on;
     document.body.classList.toggle('noting', App.note.on);
     var bar = $('#note-bar');
-    if (bar) bar.classList.toggle('hidden', !App.note.on);
+    if (bar) {
+      if (App.note.on) {
+        bar.classList.remove('hidden');
+        try {
+          var ai = bar.animate([
+            { transform: 'translateY(110%)', opacity: 0.55 },
+            { transform: 'translateY(0)', opacity: 1 }
+          ], { duration: 340, easing: 'cubic-bezier(0.22, 1, 0.36, 1)', fill: 'both' });
+          ai.onfinish = function () { try { ai.cancel(); } catch (e) {} };
+        } catch (e) {}
+      } else if (!bar.classList.contains('hidden')) {
+        try {
+          var ao = bar.animate([
+            { transform: 'translateY(0)', opacity: 1 },
+            { transform: 'translateY(110%)', opacity: 0 }
+          ], { duration: 260, easing: 'cubic-bezier(0.45, 0, 0.25, 1)', fill: 'both' });
+          ao.onfinish = function () { try { ao.cancel(); bar.classList.add('hidden'); } catch (e) { bar.classList.add('hidden'); } };
+        } catch (e) { bar.classList.add('hidden'); }
+      }
+    }
     var btn = $('#btn-note');
     if (btn) btn.classList.toggle('on', App.note.on);
     if (App.note.on) {
@@ -9288,7 +10712,52 @@
 
   /* ---------------- 事件绑定 ---------------- */
 
+  function setupSegThumb(segEl) {
+    if (!segEl || segEl.__thumbReady) return;
+    segEl.__thumbReady = 1;
+    segEl.classList.add('has-thumb');
+    var thumb = document.createElement('i');
+    thumb.className = 'seg-thumb';
+    segEl.appendChild(thumb);
+    var move = function () {
+      var on = segEl.querySelector('.on');
+      if (!on) return;
+      var cr = segEl.getBoundingClientRect(), r = on.getBoundingClientRect();
+      thumb.style.width = r.width + 'px';
+      thumb.style.transform = 'translateX(' + (r.left - cr.left) + 'px)';
+    };
+    segEl.__moveThumb = move;
+    requestAnimationFrame(move);
+    try {
+      new MutationObserver(move).observe(segEl, { subtree: true, attributes: true, attributeFilter: ['class'] });
+    } catch (e) {}
+  }
+  function setupAllSegThumbs() {
+    ['theme-seg', 'layout-seg', 'wink-mode'].forEach(function (id) { setupSegThumb(document.getElementById(id)); });
+  }
+
+  /* 二级页面：从右往左切入 / 从左往右切回 */
+  function slideInRight(el) {
+    if (!el) return;
+    el.classList.remove('hidden');
+    try {
+      var a = el.animate([{ transform: 'translateX(100%)' }, { transform: 'translateX(0)' }],
+        { duration: 340, easing: PAGE_EASE, fill: 'both' });
+      a.onfinish = function () { try { a.cancel(); } catch (e) {} };
+    } catch (e) {}
+  }
+  function slideOutRight(el, done) {
+    if (!el) { if (done) done(); return; }
+    try {
+      var a = el.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(100%)' }],
+        { duration: 300, easing: 'cubic-bezier(0.45, 0, 0.25, 1)', fill: 'both' });
+      a.onfinish = function () { try { a.cancel(); } catch (e) {} el.classList.add('hidden'); if (done) done(); };
+    } catch (e) { el.classList.add('hidden'); if (done) done(); }
+  }
+
   function bindEvents() {
+    setupAllSegThumbs();
+    bindPageOpenAnims();
     $('#drawer-seg').addEventListener('click', function (e) {
       var btn = e.target.closest('[data-seg]');
       if (btn) setSeg(btn.getAttribute('data-seg'));
@@ -9305,7 +10774,8 @@
       if (btn) setCollection(btn.getAttribute('data-collection'));
     });
     bindFolderNavPress();
-    $('#btn-del-folder').addEventListener('click', function () {
+    var delFolderBtn = $('#btn-del-folder');
+    if (delFolderBtn) delFolderBtn.addEventListener('click', function () {
       if (App.collection.indexOf('f_') === 0) deleteFolder(App.collection);
     });
     $('#other-nav').addEventListener('click', function (e) {
@@ -9367,11 +10837,6 @@
       setSearch(this.value.trim());
       renderLibrary();
     });
-
-    $('#btn-folders').addEventListener('click', function () {
-      closeContextMenu();
-      setSeg(App.seg === 'folders' ? 'scores' : 'folders');
-    });
     $('#btn-sort').addEventListener('click', openSortSheet);
   var vBtn = $('#btn-view');
   if (vBtn) vBtn.addEventListener('click', openViewSheet);
@@ -9406,6 +10871,17 @@
       document.body.classList.remove('fab-open');
     });
 
+    var trashClear = $('#btn-trash-clear');
+    if (trashClear) trashClear.addEventListener('click', function () {
+      var trashIds = App.docs.filter(function (d) { return !!d.deletedAt; }).map(function (d) { return d.id; });
+      if (!trashIds.length) { toast('最近删除是空的', 1400); return; }
+      openConfirm({
+        title: '清空最近删除',
+        text: '将会在本机永久删除最近删除中的 ' + trashIds.length + ' 本曲谱，无法恢复。',
+        confirmLabel: '清空', destructive: true,
+        onConfirm: function () { permanentlyDeleteDocs(trashIds); }
+      });
+    });
     $('#sel-cancel').addEventListener('click', function () { exitSelection(); });
     $('#sel-all').addEventListener('click', function () {
       if (App.seg === 'folders') { toast('请先进入文件夹再选择曲谱', 1700); return; }
@@ -9469,6 +10945,8 @@
 
     // 设置页
     $('#btn-settings-back').addEventListener('click', backFromSettings);
+    var subBack = $('#sub-page-back');
+    if (subBack) subBack.addEventListener('click', closeSubPage);
     $('#theme-seg').addEventListener('click', function (e) {
       var b = e.target.closest('[data-theme]');
       if (!b) return;
@@ -9488,15 +10966,14 @@
       renderSettings();
     });
     $('#row-sort').addEventListener('click', openSortSheet);
-    $('#pref-chrome').addEventListener('change', function () {
+    var chromeToggle = $('#pref-chrome');
+    if (chromeToggle) chromeToggle.addEventListener('change', function () {
       App.prefs.autoChrome = this.checked;
       savePrefs();
       renderSettings();
       if (this.checked && App.view === 'reader') showReaderChrome(true);
       else clearTimeout(App.chromeTimer);
     });
-    var rowReprofile = $('#row-reprofile');
-    if (rowReprofile) rowReprofile.addEventListener('click', reprofileAllDocs);
     $('#row-empty-trash').addEventListener('click', function () {
       var n = App.docs.filter(function (d) { return !!d.deletedAt; }).length;
       if (!n) { toast('最近删除是空的', 1400); return; }
@@ -9627,7 +11104,17 @@
     var calBtn = $('#row-blink-cal');
     if (calBtn) calBtn.addEventListener('click', startCalibration);
     var expBtn = $('#row-export-log');
-    if (expBtn) expBtn.addEventListener('click', exportLog);
+    if (expBtn) expBtn.addEventListener('click', function () {
+      var text = '';
+      try { text = buildDiagnosticLog(); } catch (e) { text = '日志生成失败'; }
+      openSubPage('导出诊断日志', function (body) {
+        body.innerHTML = '<p class="sub-page-note">已脱敏：不包含 NAS 地址、账号、曲谱文件名。</p>' +
+          '<pre class="diag-pre"></pre>' +
+          '<button class="pill-btn diag-copy" type="button">复制到剪贴板</button>';
+        body.querySelector('.diag-pre').textContent = text;
+        body.querySelector('.diag-copy').addEventListener('click', exportLog);
+      });
+    });
     var calCancel = $('#wcal-cancel');
     if (calCancel) calCancel.addEventListener('click', closeWinkCal);
 
@@ -9672,23 +11159,64 @@
       }
     });
 
+    var quickRow = $('#row-nas-quick');
+    if (quickRow) quickRow.addEventListener('click', function () {
+      if (App.syncing) { toast('正在同步中…', 1400); return; }
+      if (!davCfg()) { toast('先在设置里填 NAS 地址', 2000); return; }
+      syncFromNas({ metaOnly: true });
+    });
+    var drawerImslp = $('#drawer-imslp');
+    if (drawerImslp) drawerImslp.addEventListener('click', function () {
+      openImslpAnimated(drawerImslp);
+    });
+    var imslpCancel = $('#imslp-cancel');
+    if (imslpCancel) imslpCancel.addEventListener('click', closeImslpAnimated);
+    var imslpGo = $('#imslp-go');
+    if (imslpGo) imslpGo.addEventListener('click', function () {
+      var qq = ($('#imslp-input').value || '').trim();
+      if (!qq) { toast('先输入曲名', 1400); return; }
+      imslpSearch(qq);
+    });
+    var imslpInput = $('#imslp-input');
+    if (imslpInput) imslpInput.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter') { e.preventDefault(); imslpGo && imslpGo.click(); }
+    });
+    var dupRow = $('#row-find-dup');
+    if (dupRow) dupRow.addEventListener('click', openDuplicatePage);
+    var dupCancel = $('#dup-cancel');
+    if (dupCancel) dupCancel.addEventListener('click', closeDupPage);
+    var dupConfirm = $('#dup-confirm');
+    if (dupConfirm) dupConfirm.addEventListener('click', confirmDupCleanup);
     var privRow = $('#row-privacy'), privDlg = $('#privacy-dialog');
     if (privRow && privDlg) {
-      privRow.addEventListener('click', function () { privDlg.classList.remove('hidden'); });
-      var privClose = $('#privacy-close');
-      if (privClose) privClose.addEventListener('click', function () { privDlg.classList.add('hidden'); });
-      privDlg.addEventListener('click', function (e) { if (e.target === privDlg) privDlg.classList.add('hidden'); });
+      var privCard = privDlg.querySelector('.privacy-card');
+      privRow.addEventListener('click', function () {
+        openSubPage('隐私政策', function (body) {
+          if (privCard) body.appendChild(privCard);
+        }, function () {
+          if (privCard && privDlg) privDlg.appendChild(privCard);
+        });
+      });
     }
 
     $('#row-about').addEventListener('click', function () {
-      openConfirm({
-        title: 'FlipScore ' + (App.version || ''),
-        text: '把曲谱收进一个干净的架子：竖屏单页、横屏双页、轻划翻页，长按可分享或删除。\n\n'
-          + '开源组件：pdf.js（Apache-2.0）、MediaPipe Face Landmarker（Apache-2.0）、'
-          + 'ML Kit（Google 服务条款）、CameraX / AndroidX（Apache-2.0）。\n'
-          + '字体：MiSans（小米，免费商用，仅引用系统字体）。\n'
-          + '完整许可：安装包内 assets/THIRD_PARTY_NOTICES.txt',
-        confirmLabel: '好'
+      openSubPage('关于 FlipScore', function (body) {
+        body.innerHTML = '<div class="about-page">' +
+          '<img class="about-icon" src="icons/app-icon.png" alt="">' +
+          '<h2>翻个谱</h2>' +
+          '<p class="about-ver">版本 ' + esc(App.version || '') + '</p>' +
+          '<p>把曲谱收进一个干净的架子：竖屏单页、横屏双页、轻划翻页，长按可分享或删除。</p>' +
+          '<h4>开源组件</h4>' +
+          '<ul><li>pdf.js（Apache-2.0）</li>' +
+          '<li>MediaPipe Face Landmarker（Apache-2.0）</li>' +
+          '<li>ML Kit（Google 服务条款）</li>' +
+          '<li>CameraX / AndroidX（Apache-2.0）</li></ul>' +
+          '<h4>联网服务</h4>' +
+          '<ul><li>IMSLP（Petrucci Music Library）：在线搜谱、公有领域曲谱 PDF</li>' +
+          '<li>MyMemory：曲名中文翻译</li></ul>' +
+          '<h4>字体</h4><p>MiSans（小米，免费商用，仅引用系统字体）。</p>' +
+          '<p class="about-note">完整许可见安装包内 assets/THIRD_PARTY_NOTICES.txt</p>' +
+          '</div>';
       });
     });
 
@@ -9843,13 +11371,27 @@
     if (metro.on) { metroStop(); metroStart(); }   // 重新排程，避免旧速度残留
   }
 
+  var metroAnchorRect = null;
   function openMetro() {
     var panel = $('#metro-panel');
     if (!panel) return;
     if (App.prefs.metroBeats) metro.beats = App.prefs.metroBeats;
     if (App.prefs.metroBpm) metro.bpm = App.prefs.metroBpm;
     metroSyncUI();
+    metroAnchorRect = popAnchorRect;
     panel.classList.remove('hidden');
+    /* 小尖角对准节拍器按钮 */
+    try {
+      var btn = $('#btn-metronome');
+      if (btn) {
+        var pr = panel.getBoundingClientRect(), br = btn.getBoundingClientRect();
+        if (pr.width && br.width) {
+          var right = pr.right - (br.left + br.width / 2) - 5.5;
+          panel.style.setProperty('--metro-arrow-right', Math.max(8, right) + 'px');
+        }
+      }
+    } catch (e) {}
+    requestAnimationFrame(function () { popupFromAnchor(panel, metroAnchorRect); });
   }
 
   /* keep = true：只收起面板，节拍器继续走（点谱面时的行为）
@@ -9857,7 +11399,14 @@
   function closeMetro(keep) {
     if (!keep) metroStop();
     var panel = $('#metro-panel');
-    if (panel) panel.classList.add('hidden');
+    if (panel) {
+      if (metroAnchorRect && !panel.classList.contains('hidden')) {
+        popupToAnchor(panel, metroAnchorRect, function () { panel.classList.add('hidden'); });
+      } else {
+        panel.classList.add('hidden');
+      }
+    }
+    metroAnchorRect = null;
     metroSyncBtn();
     metroSyncDot();
   }
@@ -10022,30 +11571,55 @@
     ['pointerup', 'pointercancel', 'pointerleave'].forEach(function (ev) {
       $('#btn-terms').addEventListener(ev, function () { clearTimeout(termLpTimer); });
     });
-    $('#btn-terms').addEventListener('click', function () {
-      if (termLpFired) return;                    // 长按开关不算点击
+    function toggleTermsFromButton() {
       if (App.view !== 'reader') { toast('打开曲谱后可用', 1200); return; }
       termsOn = !termsOn;                         // 常开开关：蓝 = 开，灭 = 关
       App.prefs.showTerms = termsOn;
       savePrefs();
       syncTermsBtn();
       if (termsOn) {
+        termsBusy(true);                          /* 按钮原位显示转圈，等文字出现再撤 */
         scheduleTermScan(400);                    // 开的时候马上识别当前这屏
+        clearTimeout(window.__termBusyTimer);
+        window.__termBusyTimer = setTimeout(function () { termsBusy(false); }, 12000);
         toast('术语翻译 开', 1000);
       } else {
+        termsBusy(false);
         clearTimeout(termScanTimer);
         clearTerms();
         toast('术语翻译 关', 1000);
       }
+    }
+    $('#btn-terms').addEventListener('click', function () {
+      if (termLpFired) return;
+      toggleTermsFromButton();
     });
-    syncTermsBtn();
   }
-
-  /* ---- NAS 同步面板（唯一入口） ---- */
+/* ---- NAS 同步面板（唯一入口） ---- */
   (function () {
     function openNas() {
       var d = $('#nas-backdrop');
       if (!d) return;
+      if (App.view === 'settings') {
+        App.nasAsPage = true;
+        var sheet = d.querySelector('.cloud-sheet');
+        if (sheet) sheet.classList.add('in-page');
+        openSubPage('NAS 双向同步', function (body) {
+          if (sheet) body.appendChild(sheet);
+        }, function () {
+          if (sheet) sheet.classList.remove('in-page');
+          App.nasAsPage = false;
+          var back = $('#nas-backdrop');
+          var sh = document.querySelector('#sub-page-body .cloud-sheet');
+          if (back && sh) back.appendChild(sh);
+        });
+        var np2 = $('#nas-pass');
+        if (np2 && !np2.value && App.prefs.nasRemember) {
+          try { var v2 = window.ScoreStand.loadNasPassword(); if (v2) np2.value = v2; } catch (e) {}
+        }
+        syncNasDocLink();
+        return;
+      }
       d.classList.remove('hidden');
       var np = $('#nas-pass');
       if (np && !np.value && App.prefs.nasRemember) {
@@ -10054,6 +11628,14 @@
       syncNasDocLink();
     }
     function closeNas() {
+      if (App.nasAsPage) {
+        App.nasAsPage = false;
+        var sh = document.querySelector('#sub-page-body .cloud-sheet');
+        var back = $('#nas-backdrop');
+        if (back && sh) back.appendChild(sh);
+        closeSubPage();
+        return;
+      }
       var d = $('#nas-backdrop');
       if (d) d.classList.add('hidden');
     }
@@ -10381,6 +11963,36 @@
     });
 
     window.addEventListener('popstate', function () {
+      /* 有弹窗开着时，返回键只关弹窗，停留在当前页面（不要把设置页一起关掉） */
+      function vis(id) { var el = document.getElementById(id); return !!el && !el.classList.contains('hidden'); }
+      var hadOverlay = false;
+      try {
+        if (vis('sub-page')) {
+          closeSubPage();
+          try { if (App.view === 'settings') history.pushState({ settings: true }, '', location.href); } catch (e) {}
+          return;
+        }
+        /* NAS 面板属于「从设置进入的二级页面」：返回时一起退出设置，回到侧边栏 */
+        if (vis('nas-backdrop')) {
+          closeNas();
+          if (App.view === 'settings') closeSettingsView();
+          return;
+        }
+        if (vis('modal-backdrop')) { closeModal(); hadOverlay = true; }
+        else if (vis('sheet-backdrop')) { closeSheet(); hadOverlay = true; }
+        else if (vis('ctx-backdrop')) { closeContextMenu(false); hadOverlay = true; }
+        else if (vis('nas-backdrop')) { closeNas(); hadOverlay = true; }
+        else if (vis('share-backdrop')) { closeShareSheet(); hadOverlay = true; }
+        else if (vis('wink-cal')) { closeWinkCal(); hadOverlay = true; }
+        else if (document.body.classList.contains('drawer-open')) { closeDrawer(); hadOverlay = true; }
+      } catch (e) {}
+      if (hadOverlay) {
+        /* 弹窗关掉后把历史状态补回去，避免下一次返回直接退出/跳层 */
+        try {
+          if (App.view === 'settings') history.pushState({ settings: true }, '', location.href);
+        } catch (e) {}
+        return;
+      }
       if (App.view === 'settings') { closeSettingsView(); return; }
       if (App.view === 'reader') {
         dropCovers();
@@ -10517,6 +12129,14 @@
     // 慢半拍再开工：先把首屏画完，别跟渲染抢
     setTimeout(function () { queueProfileScan(todo); }, 1200);
   }
+
+  window.__diagErrors = [];
+  window.addEventListener('error', function (e) {
+    try {
+      window.__diagErrors.push({ t: Date.now(), msg: String(e.message || e.error || ''), src: String(e.filename || '') + ':' + String(e.lineno || 0) });
+      if (window.__diagErrors.length > 30) window.__diagErrors.shift();
+    } catch (er) {}
+  });
 
   init();
 

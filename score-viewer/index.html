@@ -33,7 +33,7 @@
   </script>
   <link rel="manifest" href="./manifest.webmanifest">
   <link rel="icon" href="./icons/icon-192.png" type="image/png">
-  <link rel="stylesheet" href="./style.css?v=20261210i">
+  <link rel="stylesheet" href="./style.css?v=202612120j">
 </head>
 <body>
   <div id="app">
@@ -50,7 +50,12 @@
             </div>
             <div class="brand-text"><strong>翻个谱</strong><small>我的曲谱库</small></div>
           </div>
-          <div class="segmented" id="drawer-seg" role="tablist">
+          <button class="drawer-search" id="drawer-imslp" type="button" aria-label="IMSLP 联网搜索">
+          <b class="imslp-word">IMSLP</b>
+          <span class="imslp-sub">联网搜索</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2"/><path d="M15.6 15.6L20 20"/></svg>
+        </button>
+        <div class="segmented" id="drawer-seg" role="tablist">
             <button type="button" data-seg="scores" class="on">曲谱</button>
             <button type="button" data-seg="folders">文件夹</button>
           </div>
@@ -81,13 +86,6 @@
             <p id="collection-subtitle">0 本曲谱</p>
           </div>
           <div class="header-actions">
-            <button id="btn-multiselect" class="bar-btn" type="button" aria-label="多选"></button>
-            <button id="btn-folders" class="bar-btn" type="button" aria-label="文件夹">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 7.1a2 2 0 0 1 2-2h4.1l2.2 2.3h6.9a2 2 0 0 1 2 2V17a2 2 0 0 1-2 2H5.4a2 2 0 0 1-2-2z"/><path d="M3.4 9.9h17.2"/></svg>
-            </button>
-            <button id="btn-del-folder" class="bar-btn danger" type="button" aria-label="删除文件夹">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9.5 7V4.5h5V7M7 7l1 12.5h8L17 7"/></svg>
-            </button>
             <button id="btn-sync" class="bar-btn" type="button" aria-label="NAS 双向同步" title="NAS 双向同步">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.6-5.9"/><path d="M20.4 4.6v5.2h-5.2"/></svg>
             </button>
@@ -98,6 +96,10 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h9M4 12h6M4 17h4M18 5v13M15 15l3 3 3-3"/></svg>
             </button>
             <button id="btn-view" class="bar-btn" type="button" aria-label="视图"></button>
+            <button id="btn-multiselect" class="bar-btn" type="button" aria-label="多选"></button>
+            <button id="btn-trash-clear" class="bar-btn danger" type="button" aria-label="清空最近删除" title="清空最近删除">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M9.5 7V4.5h5V7M7 7l1 12.5h8L17 7"/></svg>
+            </button>
           </div>
         </header>
 
@@ -223,7 +225,9 @@
         <!-- 页码胶囊：轻点输入页码，按住左右拖就是快速跳页（拖时展开成一条轨道） -->
         <div id="page-badge" class="page-badge" role="button" aria-label="页码，按住左右拖动可快速翻页">
           <i class="pb-fill"></i>
+          <span class="pb-arrow pb-prev" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M13.5 7.5L9 12l4.5 4.5"/></svg></span>
           <span class="pb-label"><b id="pb-cur">1</b><em id="pb-total">/ 1</em></span>
+          <span class="pb-arrow pb-next" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M10.5 7.5L15 12l-4.5 4.5"/></svg></span>
           <i class="pb-knob"></i>
         </div>
         <div id="wink-debug" class="wink-debug hidden" aria-hidden="true"></div>
@@ -336,7 +340,7 @@
             <img class="app-icon" src="icons/app-icon.png" alt="">
           </div>
           <h2>翻个谱</h2>
-          <p>曲谱库 · v5.1.47</p>
+          <p>曲谱库 · v5.2.0</p>
         </div>
 
         <div class="group-label">阅读</div>
@@ -349,15 +353,6 @@
               <button type="button" data-theme="dark">深色</button>
             </div>
           </div>
-          <label class="row" for="pref-chrome">
-            <div class="row-main"><b>自动隐藏工具栏</b><small>阅读约 3 秒后收起顶栏与底栏</small></div>
-            <span class="switch"><input type="checkbox" id="pref-chrome"><i></i></span>
-          </label>
-          <div class="row">
-            <div class="row-main"><b>阅读方式</b><small>竖屏单页，横屏自动左右双页</small></div>
-            <span class="row-value muted">自动</span>
-          </div>
-        </div>
 
         <div class="group-label">曲谱库</div>
         <div class="group-card">
@@ -373,14 +368,10 @@
             <span class="row-value" id="sort-value">最近打开</span>
             <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
           </button>
-          <button class="row row-btn" id="row-reprofile" type="button">
-            <div class="row-main"><b>重新识别作曲与调号</b><small id="reprofile-detail">按每本谱第一页的文字重算一遍</small></div>
+          <button class="row row-btn" id="row-find-dup" type="button">
+            <div class="row-main"><b>重复曲谱检测</b><small>按名称找出重复导入的曲谱，保留最新一本</small></div>
             <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
           </button>
-          <label class="row" for="pref-online-composer">
-            <div class="row-main"><b>联网识别作曲家</b><small>默认关闭；开启后外文曲名会发到 MusicBrainz 查作曲者</small></div>
-            <span class="switch"><input type="checkbox" id="pref-online-composer"><i></i></span>
-          </label>
         </div>
 
         <div class="group-label">自动翻页</div>
@@ -444,13 +435,17 @@
             <div class="row-main"><b>自动同步</b><small>回到曲谱库或退到后台时自动同步；默认关闭</small></div>
             <span class="switch"><input type="checkbox" id="pref-auto-sync"><i></i></span>
           </label>
+          <button class="row row-btn" id="row-nas-quick" type="button">
+            <div class="row-main"><b>快速同步</b><small>只同步文件夹/收藏/笔记，不扫描 PDF，几秒完成</small></div>
+            <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5l6.5 6.5-6.5 6.5"/></svg>
+          </button>
         </div>
 
         <div class="group-label">关于</div>
         <div class="group-card">
           <button class="row row-btn" id="row-version" type="button">
             <div class="row-main"><b>版本</b><small id="version-detail">点一下检查更新</small></div>
-            <span class="row-value" id="about-version">5.1.47</span>
+            <span class="row-value" id="about-version">5.2.0</span>
           </button>
           <button class="row row-btn" id="row-privacy" type="button">
             <div class="row-main"><b>隐私政策</b><small>相机、曲谱与识别全部在本机处理</small></div>
@@ -472,6 +467,51 @@
 
     <input type="file" id="file-input" accept="application/pdf,.pdf,image/*,.fscore,.zip" multiple hidden>
     <input type="file" id="backup-input" accept=".zip,application/zip" hidden>
+    <!-- 设置的三级页面（统一从右切入/切出） -->
+    <section id="sub-page" class="sub-page hidden" aria-label="设置子页面">
+      <header class="settings-bar">
+        <button id="sub-page-back" class="bar-btn" type="button" aria-label="返回">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5L7.5 12l7 7"/></svg>
+        </button>
+        <b id="sub-page-title">标题</b>
+        <span class="bar-spacer"></span>
+      </header>
+      <div id="sub-page-body" class="settings-scroll"></div>
+    </section>
+
+    <!-- 在线搜索曲谱（IMSLP） -->
+    <div id="imslp-page" class="imslp-page hidden">
+      <header class="imslp-head">
+        <button id="imslp-cancel" class="text-btn" type="button">取消</button>
+        <div class="imslp-title" id="imslp-brand">
+          <b>IMSLP</b>
+          <span>联网搜索</span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.2"/><path d="M15.6 15.6L20 20"/></svg>
+        </div>
+        <span class="imslp-head-spacer"></span>
+      </header>
+      <div class="imslp-search">
+        <input id="imslp-input" type="search" placeholder="输入中/英文曲名或作品号" autocomplete="off" enterkeyhint="search">
+        <button id="imslp-go" class="pill-btn" type="button">搜索</button>
+      </div>
+      <p class="imslp-note">结果来自 IMSLP（公有领域曲谱库）。点版本会在应用内打开页面，<b>手动完成人机验证</b>后点下载，会自动导入曲谱库。</p>
+      <div id="imslp-results" class="imslp-results"></div>
+    </div>
+
+    <!-- 重复曲谱处理页（全屏） -->
+    <div id="dup-page" class="dup-page hidden">
+      <header class="dup-head">
+        <button id="dup-cancel" class="text-btn" type="button">取消</button>
+        <b>重复曲谱</b>
+        <span id="dup-count"></span>
+      </header>
+      <div id="dup-body" class="dup-body"></div>
+      <footer class="dup-foot">
+        <p class="dup-tip">勾选的会被删除，未勾选的保留；也可以一个都不勾（全部保留）。</p>
+        <button id="dup-confirm" class="pill-btn" type="button">确认清理</button>
+      </footer>
+    </div>
+
     <!-- 模糊匹配确认：先看 OCR 原文，再选正确的术语 -->
     <div id="term-dialog" class="term-dialog hidden" role="dialog" aria-modal="true" aria-label="确认术语">
       <div class="term-dialog-card">
@@ -488,10 +528,11 @@
       <div class="privacy-card">
         <div class="td-head"><b>隐私政策</b><button type="button" class="td-x" id="privacy-close" aria-label="关闭">×</button></div>
         <div class="privacy-body">
-          <p class="privacy-date">生效日期：2026-12-09 · 适用于 FlipScore（翻个谱）Android 版</p>
+          <p class="privacy-date">生效日期：2026-12-12 · 适用于 FlipScore（翻个谱）Android 版</p>
 
           <h4>一、总述</h4>
-          <p>FlipScore（中文名「翻个谱」）是一个本地优先的读谱工具：<b>没有账号、没有服务器、不上传你的曲谱</b>。
+          <p>FlipScore（中文名「翻个谱」）是一个本地优先的读谱工具：<b>没有账号、没有自己的服务器、不上传你的曲谱文件</b>。
+             只有你主动使用「在线搜索曲谱（IMSLP）」时，才会把搜索文字发给 IMSLP；使用中文标题翻译时会把曲名文字发给翻译服务。
              下面逐项说明各类数据在哪里处理、存多久、会不会离开设备。</p>
 
           <h4>二、相机与人脸</h4>
@@ -517,11 +558,18 @@
              本机新导入、NAS 上没有的曲谱会写回 NAS 的同步目录；不会覆盖 NAS 上已有的同名文件。
              密码默认不保存；勾选「记住密码」后用系统密钥加密保存在本机。</p>
 
-          <h4>六、联网识别作曲家（可选，默认关闭）</h4>
-          <p>设置里的「联网识别作曲家」默认关闭，关闭时应用不会为作曲信息联网。
-             开启后，遇到外文曲名且本地认不出作曲者时，会把<b>外文曲名或文件名</b>发给
-             MusicBrainz（musicbrainz.org）查询一次作曲者；不发送曲谱内容、页面图片、账号或设备标识，
-             查到的作曲者只缓存于本机。</p>
+          <h4>六、在线搜谱（IMSLP）与中文翻译（需联网）</h4>
+          <p>只有你主动点侧边栏的「IMSLP 联网搜索」并输入关键词时才会联网：</p>
+          <ul>
+            <li>搜索词（可能是中文经翻译后的英文）会发送到 IMSLP 曲谱库
+                （<code>imslp.org</code> / 国内镜像 <code>cn.imslp.org</code>）用于检索；</li>
+            <li>检索结果、作品页与 PDF 文件由 IMSLP 提供并直接下载到本机；IMSLP 页面可能要求
+                完成其人机验证，这一步由 IMSLP 站点自己提供，不属于本应用的功能；</li>
+            <li>如果曲名需要翻译成中文，会把<b>曲名字符串</b>发送到免费翻译服务 MyMemory
+                （<code>api.mymemory.translated.net</code>）；</li>
+            <li>以上过程<b>不会发送你的本地曲谱文件、笔记、账号或设备标识</b>，也不会上传任何页面图片。</li>
+          </ul>
+          <p>设置里的「联网识别作曲家」已移除，应用不会主动为作曲信息联网。</p>
 
           <h4>七、日志与诊断</h4>
           <p>「导出诊断日志」在本机生成一段文本并复制到剪贴板，由你决定是否发给别人；应用不会自动上传。</p>
@@ -529,7 +577,7 @@
           <h4>八、权限说明</h4>
           <ul>
             <li><b>相机</b>：仅用于自动翻页（眨眼 / 扭头）。</li>
-            <li><b>网络</b>：访问你配置的 NAS；加载本机页面资源；开启「联网识别作曲家」时才访问 MusicBrainz。</li>
+            <li><b>网络</b>：访问你配置的 NAS；加载本机页面资源；使用「在线搜索曲谱」时访问 IMSLP 与翻译服务。</li>
             <li><b>文件</b>：只通过系统文件选择器访问你主动选中的文件。</li>
           </ul>
 
@@ -544,8 +592,11 @@
           <h4>十、第三方组件</h4>
           <p>PDF.js（Apache-2.0）、MediaPipe Face Landmarker（Apache-2.0）、
              ML Kit（Google 服务条款）、CameraX / AndroidX（Apache-2.0）、
-             字体 MiSans（小米，免费商用，仅引用系统字体）。
-             完整许可见安装包内 <code>assets/THIRD_PARTY_NOTICES.txt</code>。</p>
+             字体 MiSans（小米，免费商用，仅引用系统字体）。</p>
+          <p>联网功能涉及的外部服务：<b>IMSLP</b>（Petrucci Music Library，公有领域曲谱库，
+             提供检索结果与 PDF 文件）、<b>MyMemory</b>（免费翻译 API，用于曲名中译）。
+             这些服务的数据处理受各自政策约束，仅在你主动使用对应功能时才会访问。</p>
+          <p>完整许可见安装包内 <code>assets/THIRD_PARTY_NOTICES.txt</code>。</p>
 
           <h4>十一、儿童</h4>
           <p>本应用不面向 14 岁以下儿童，也不收集其任何信息。</p>
@@ -566,7 +617,8 @@
             <ellipse class="wcal-face" cx="100" cy="100" rx="44" ry="56"/>
             <ellipse class="wcal-eye-static" cx="86" cy="90" rx="7.5" ry="4.6"/>
             <ellipse class="wcal-eye-static" cx="114" cy="90" rx="7.5" ry="4.6"/>
-            <path class="wcal-mouth" d="M91 126q9 7 18 0"/>
+            <path class="wcal-mouth" d="M91 128q9 6 18 0"/>
+            <path class="wcal-nose" d="M100 108v10M96 119h8"/>
             <g class="wcal-arrow" id="wcal-arrow-l">
               <path d="M62 100H34"/><path d="M34 100l9-8"/><path d="M34 100l9 8"/>
             </g>
@@ -658,6 +710,6 @@
   </div>
 
   <script src="./vendor/pdf.min.js"></script>
-  <script src="./app.js?v=20261210i"></script>
+  <script src="./app.js?v=202612120j"></script>
 </body>
 </html>
