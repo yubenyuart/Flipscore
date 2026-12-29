@@ -1,12 +1,10 @@
 # FlipScore · 翻个谱
 
-> 一个为「翻谱」这件事做的 Android 读谱 App：横屏双页、轻划翻页、眨眼/扭头翻页、外文术语中文标注；默认本地使用，云同步可选。
+> 一个只为翻谱这件事而做的 Android 读谱 App：横屏双页、轻划翻页、眨眼/扭头翻页、外文术语中文标注，让翻谱只用一个眼神。
 
 [![Platform](https://img.shields.io/badge/platform-Android-3DDC84?logo=android&logoColor=white)](#)
 [![Kotlin](https://img.shields.io/badge/Kotlin-2.x-7F52FF?logo=kotlin&logoColor=white)](#)
 [![License](https://img.shields.io/badge/license-MIT-0A84FF)](#许可)
-[![Local-first](https://img.shields.io/badge/data-local--first-34C759)](#隐私)
-
 > **最新 GitHub Release：v5.3.1**（versionCode 250，账号中心 / 邮箱登录）。从 5.3.1 起，应用内检查更新走官网 flipscore.cn（国内服务器）；GitHub 仅用于旧版（≤5.3.0）升级到 5.3.1，后续版本不再上传 GitHub。账号与云同步服务使用阿里云服务器；仓库 `main` 的源码基线仍为 5.2.0。
 
 ---
@@ -22,7 +20,7 @@
 - **眨眼、扭头就能翻页**，手不用离开琴键；
 - 谱面上的 `Adagio`、`渐强`、`♩=46` 旁边直接标中文；
 - 节拍器就在谱面上，点速度术语就能设定；
-- 不登录也能本地使用；云同步是可选功能，登录并使用云同步后，数据会通过 HTTPS 上传至阿里云服务器上的云同步服务。
+- 不登录也能本地使用；云同步是可选功能，登录并使用云同步后，数据会通过 HTTPS 上传至阿里云服务器上的云同步服务（每位用户 5 GB 免费云空间，可同步曲谱与笔记）。
 
 ![阅读器](docs/images/reader-landscape.png)
 
@@ -45,7 +43,6 @@
 | 🎚️ | **页码滑条** | 拖动底部胶囊快速跳页：白点与进度条 1:1 跟手，缩略图带同步预览，松手落到对应页 |
 | ⬆️ | **应用内更新** | 5.3.1 起走官网 flipscore.cn；旧版（≤5.3.0）通过 GitHub Releases 升级到 5.3.1 |
 | 🎨 | **全场景动画** | 开谱/切页/侧栏/各级页面/弹窗/菜单/工具栏/选项滑块全部连续过渡，统一非线性缓动 |
-| 🔒 | **本地优先** | 相机与 OCR 在本机处理；云同步可选，主动登录并使用云同步后上传至阿里云服务器上的云同步服务 |
 
 ## 全场景动画
 
